@@ -98,6 +98,7 @@ export const TAB_PERMISSIONS: Record<string, string[]> = {
   cobranza: ["cobranza.view"],
   catalogo: ["catalogo.view"],
   simulador: ["catalogo.view"],
+  hycite: ["catalogo.view"],
   rutas: ["rutas.manage"],
   cumpleanos: ["cumpleanos.manage"],
   incentivo: ["incentivos.manage"],
