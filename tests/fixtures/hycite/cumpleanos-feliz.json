@@ -1,13 +1,1 @@
-{
-  "ok": true,
-  "mock": true,
-  "portalReal": false,
-  "tenantId": "impactos",
-  "fecha": "2026-12-14",
-  "zonaHoraria": "America/Chicago",
-  "generadoEn": "2026-12-14T15:00:00.000Z",
-  "items": [
-    { "clienteId": "MOCK-C-001", "nombre": "Cliente Ficticio Uno", "diaMes": "12-14" },
-    { "clienteId": "MOCK-C-002", "nombre": "Cliente Ficticio Dos", "diaMes": "12-14" }
-  ]
-}
+{"ok":true,"mock":false,"portalReal":true,"tenantId":"impactos","fecha":"2026-12-14","zonaHoraria":"America/Chicago","items":[{"clienteId":"C-001","nombre":"Cliente Ficticio Uno","diaMes":"12-03"},{"clienteId":"C-002","nombre":"Cliente Ficticio Dos","diaMes":"12-14"}]}
