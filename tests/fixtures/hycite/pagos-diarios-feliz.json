@@ -1,14 +1,1 @@
-{
-  "ok": true,
-  "mock": true,
-  "portalReal": false,
-  "tenantId": "impactos",
-  "fecha": "2026-12-14",
-  "zonaHoraria": "America/Chicago",
-  "generadoEn": "2026-12-14T15:00:00.000Z",
-  "items": [
-    { "pagoId": "MOCK-P-001", "clienteId": "MOCK-C-001", "nombre": "Cliente Ficticio Uno", "montoCentavos": 7500, "moneda": "USD", "fecha": "2026-12-14", "estado": "recibido" },
-    { "pagoId": "MOCK-P-002", "clienteId": "MOCK-C-003", "nombre": "Cliente Ficticio Tres", "montoCentavos": 12050, "moneda": "USD", "fecha": "2026-12-14", "estado": "pendiente" },
-    { "pagoId": "MOCK-P-003", "clienteId": "MOCK-C-004", "nombre": "Cliente Ficticio Cuatro", "montoCentavos": 5000, "moneda": "USD", "fecha": "2026-12-14", "estado": "recibido" }
-  ]
-}
+{"ok":true,"mock":false,"portalReal":true,"tenantId":"impactos","fecha":"2026-12-14","zonaHoraria":"America/Chicago","items":[{"pagoId":"P-001","clienteId":"C-001","nombre":"Cliente Ficticio Uno","montoCentavos":7500,"moneda":"USD","fecha":"2026-12-14","estado":"recibido"},{"pagoId":"P-002","clienteId":"C-003","nombre":"Cliente Ficticio Tres","montoCentavos":12050,"moneda":"USD","fecha":"2026-12-14","estado":"pendiente"},{"pagoId":"P-003","clienteId":"C-004","nombre":"Cliente Ficticio Cuatro","montoCentavos":5000,"moneda":"USD","fecha":"2026-12-14","estado":"recibido"}]}
