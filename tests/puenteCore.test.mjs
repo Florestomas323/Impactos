@@ -1,4 +1,4 @@
-// Puente Hy-Cite (Fase 1, SOLO MOCK): proxy /api/hycite/* sin red real.
+// Puente Hy-Cite (Fase 1, PORTAL REAL SOLO TOMAS): proxy /api/hycite/* sin red real.
 // Correr: node --test tests/puenteCore.test.mjs
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
@@ -10,12 +10,12 @@ import {
 const fx = (n) => JSON.parse(readFileSync(new URL(`./fixtures/hycite/${n}.json`, import.meta.url), "utf8"));
 const TOKEN = "token-de-prueba-NO-REAL";
 const URL_PUENTE = "https://puente.example.invalid";
-const ENV = { IMPACTOS_PUENTE_HABILITADO: "true", IMPACTOS_PUENTE_URL: URL_PUENTE, IMPACTOS_PUENTE_TOKEN: TOKEN, IMPACTOS_PUENTE_TIMEOUT_MS: "100" };
+const ENV = { IMPACTOS_PUENTE_HABILITADO: "true", IMPACTOS_PUENTE_URL: URL_PUENTE, IMPACTOS_PUENTE_TOKEN: TOKEN, IMPACTOS_PUENTE_TIMEOUT_MS: "100", IMPACTOS_HYCITE_EMAIL_PERMITIDO: "tomas@ejemplo.invalid" };
 // 2026-12-14 09:00 en Chicago (CST = UTC-6)
 const AHORA = new Date("2026-12-14T15:00:00Z");
 
 const USUARIOS = {
-  tomas: { role: "super_admin", status: "active", appId: "impactos" },
+  tomas: { role: "super_admin", status: "active", appId: "impactos", email: "tomas@ejemplo.invalid" },
   angie: { role: "distribuidor", status: "active", appId: "impactos" },
   yeli: { role: "telemarketing_ventas", status: "active", appId: "impactos" },
   baja: { role: "distribuidor", status: "inactive", appId: "impactos" },
@@ -50,7 +50,7 @@ function deps(fetchImpl, extra = {}) {
     logs, alertas,
   };
 }
-const pedir = (recurso, d, { env = ENV, uid = "angie", method = "GET" } = {}) =>
+const pedir = (recurso, d, { env = ENV, uid = "tomas", method = "GET" } = {}) =>
   atender(recurso, { method, authorization: uid ? `Bearer idtoken-${uid}` : undefined, env, deps: d });
 
 const RUTA_C = "/v1/tenants/impactos/cumpleanos";
@@ -108,7 +108,7 @@ test("feliz cumpleaños: tenant del perfil, fecha Chicago, Bearer de servicio, s
   const r = await pedir("cumpleanos", deps(f));
   assert.equal(r.status, 200);
   assert.equal(r.body.estado, "ok");
-  assert.equal(r.body.fuente, "mock");
+  assert.equal(r.body.fuente, "portal_real");
   assert.equal(r.body.fecha, "2026-12-14");
   assert.equal(r.body.items.length, 2);
   assert.deepEqual(Object.keys(r.body.items[0]).sort(), ["clienteId", "diaMes", "nombre"]);
@@ -140,12 +140,12 @@ test("vacío: items [] es éxito con lista vacía (no error, no relleno)", async
 test("health del proxy: ok solo con mock=true y portalReal=false", async () => {
   const f = puenteFalso({ "/health": salud() });
   const r = await pedir("health", deps(f));
-  assert.deepEqual(r.body, { ok: true, estado: "ok", fuente: "mock", mock: true, portalReal: false });
+  assert.deepEqual(r.body, { ok: true, estado: "ok", fuente: "portal_real", mock: false, portalReal: true });
 });
 
 // ── Guard mock/portalReal ───────────────────────────────────────────────────
 test("portalReal=true o mock=false en /health => puente_bloqueado + alerta, sin pedir datos", async () => {
-  for (const h of [{ ...fx("health-mock"), portalReal: true }, { ...fx("health-mock"), mock: false }, { ok: true }]) {
+  for (const h of [{ ...fx("health-mock"), portalReal: false }, { ...fx("health-mock"), mock: true }, { ok: true }]) {
     _resetHealthCache();
     const f = puenteFalso({ "/health": json(200, h), [RUTA_C]: json(200, fx("cumpleanos-feliz")) });
     const d = deps(f);
@@ -228,7 +228,7 @@ test("JSON inválido o esquema roto => puente_no_disponible, sin datos", async (
     json(200, { ...fx("cumpleanos-feliz"), zonaHoraria: "UTC" }),
     json(200, { ...fx("cumpleanos-feliz"), fecha: "2026-12-15" }),
     json(200, { ...fx("cumpleanos-feliz"), items: [{ clienteId: "x y", nombre: "A", diaMes: "12-14" }] }),
-    json(200, { ...fx("cumpleanos-feliz"), items: [{ clienteId: "C1", nombre: "A", diaMes: "12-15" }] }),
+    json(200, { ...fx("cumpleanos-feliz"), items: [{ clienteId: "C1", nombre: "A", diaMes: "11-15" }] }),
     json(200, { ...fx("cumpleanos-feliz"), ok: false }),
   ];
   for (const m of malos) {
