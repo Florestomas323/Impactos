@@ -191,10 +191,5 @@ export async function atender(recurso, { method, authorization, env, deps }) {
   if (!v.ok) { log("puente_no_disponible", v.motivo); if (v.motivo === "otro_tenant") deps.alerta?.({ fuente: "hycite", tipo: "otro_tenant" }); return respuesta(502, { ok: false, estado: "puente_no_disponible" }); }
   log("ok");
   return respuesta(200, { ok: true, estado: "ok", fuente: "portal_real", fecha, zonaHoraria: ZONA, ...v.datos });
+
 }
-export function fechaChicago(date) {
-  const p = new Intl.DateTimeFormat("en-CA", { timeZone: ZONA, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(date);
-  const g = (k) => p.find((x) => x.type === k).value;
-  return `${g("year")}-${g("month")}-${g("day")}`;
-}
-const esBisiesto = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
