@@ -40,6 +40,7 @@ import { CUENTA_ROOT, CUENTA_ROOT_DATOS, SEMILLA_CUENTAS, CUENTAS_DINAMICAS, set
 import { unirHistorial } from "./utils/history";
 import { genId } from "./utils/ids";
 import { CobranzaSection } from "./modules/collections/CobranzaSection";
+import { HyciteSection } from "./modules/hycite/HyciteSection";
 import { BuscadorCodigos, SimuladorCompra } from "./modules/catalog/CatalogModule";
 
 // ── LECTURA SEGURA DE LISTAS HISTÓRICAS ──────────────────────────────────────
@@ -6602,7 +6603,7 @@ function ControlActividad({ allData, appts, reclutamiento, cierres, onGuardarCie
 // Catálogo modularizado en src/modules/catalog/CatalogModule.tsx
 
 
-const NAV=[{id:"inicio",icon:"▦",label:"Centro de mando"},{id:"llamadas",icon:"📞",label:"Llamadas"},{id:"agenda",icon:"📅",label:"Agenda"},{id:"servicio",icon:"🔧",label:"Servicios"},{id:"agregados",icon:"📂",label:"Agregados"},{id:"referidos",icon:"🎁",label:"Referidos"},{id:"prospectos",icon:"🔍",label:"Prospección"},{id:"distribucion",icon:"🏠",label:"Distribución"},{id:"reclutamiento",icon:"🧲",label:"Reclutamiento"},{id:"cobranza",icon:"💵",label:"Cobranza"},{id:"catalogo",icon:"🔎",label:"Buscador de Códigos"},{id:"simulador",icon:"🧮",label:"Simulador de Compra"},{id:"rutas",icon:"🗺️",label:"Rutas"},{id:"cumpleanos",icon:"🎂",label:"Cumpleaños"},{id:"incentivo",icon:"🏆",label:"Incentivos"},{id:"control",icon:"📈",label:"Control de actividad"},{id:"stats",icon:"📊",label:"Estadísticas"},{id:"config",icon:"⚙️",label:"Configuración"}];
+const NAV=[{id:"inicio",icon:"▦",label:"Centro de mando"},{id:"llamadas",icon:"📞",label:"Llamadas"},{id:"agenda",icon:"📅",label:"Agenda"},{id:"servicio",icon:"🔧",label:"Servicios"},{id:"agregados",icon:"📂",label:"Agregados"},{id:"referidos",icon:"🎁",label:"Referidos"},{id:"prospectos",icon:"🔍",label:"Prospección"},{id:"distribucion",icon:"🏠",label:"Distribución"},{id:"reclutamiento",icon:"🧲",label:"Reclutamiento"},{id:"cobranza",icon:"💵",label:"Cobranza"},{id:"catalogo",icon:"🔎",label:"Buscador de Códigos"},{id:"simulador",icon:"🧮",label:"Simulador de Compra"},{id:"hycite",icon:"💧",label:"Hycite"},{id:"rutas",icon:"🗺️",label:"Rutas"},{id:"cumpleanos",icon:"🎂",label:"Cumpleaños"},{id:"incentivo",icon:"🏆",label:"Incentivos"},{id:"control",icon:"📈",label:"Control de actividad"},{id:"stats",icon:"📊",label:"Estadísticas"},{id:"config",icon:"⚙️",label:"Configuración"}];
 
 // Pestañas del sistema nuevo (solo con VITE_ACCESS_V2=1).
 const NAV_ALL = ACCESS_V2
@@ -9405,6 +9406,7 @@ function AppRoot() {
             {tab==="cobranza" && <CobranzaSection distribucion={(state.distribucion||[]).filter(c=>!c.eliminado)} cobranza={state.cobranza||{}} setCobranza={(fn)=>setSection("cobranza",fn)} />}
             {tab==="catalogo" && <BuscadorCodigos catalogoCustom={state.catalogoCustom||{}} setCatalogoCustom={(fn)=>setState(st=>({...st,catalogoCustom:typeof fn==="function"?fn(st.catalogoCustom||{}):fn}))} puedeEditar={canDo("catalogo.edit")} />}
             {tab==="simulador" && <SimuladorCompra />}
+            {tab==="hycite" && <HyciteSection getIdToken={async()=>{ const a=await getAuth(); return a.currentUser ? a.currentUser.getIdToken() : ""; }} />}
             {tab==="rutas" && (ACCESS_V2 && v2User && especialidadDe(v2User.role)
               // v2 telemarketing: SUS rutas (userData) sobre SUS registros asignados (allData ya viene acotado)
               ? <RutasSection rutas={state.misRutas||[]} setRutas={(fn)=>setState(s=>({...s,misRutas:typeof fn==="function"?fn(s.misRutas||[]):fn}))} allData={allData} agentes={AGENTES} agente={agenteActivo} notify={notify} autorV2={{uid:v2User.uid, nombre:v2User.nombre}} />
