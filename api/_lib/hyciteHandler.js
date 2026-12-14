@@ -14,7 +14,7 @@ import { atender, leerConfig } from "./puenteCore.js";
 
 function initAdmin() {
   if (admin.apps.length) return;
-  const raw = process.env.FIREBASE_SERVICE_ACCOUNT;
+  const raw = process.env.FIREBASE_SERVICE_ACCOUNT || process.env.FIREBASE_SERVICE_ACCOUNT_IMPACTOS;
   if (!raw) throw new Error("Falta FIREBASE_SERVICE_ACCOUNT");
   admin.initializeApp({ credential: admin.credential.cert(JSON.parse(raw)) });
 }
