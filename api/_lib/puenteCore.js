@@ -44,7 +44,7 @@ export function leerConfig(env = {}) {
   const token = String(env.IMPACTOS_PUENTE_TOKEN || "").trim();
   const t = Number(env.IMPACTOS_PUENTE_TIMEOUT_MS);
   const timeoutMs = Number.isFinite(t) && t > 0 ? Math.min(Math.max(t, 100), 8000) : 8000;
-  return { habilitado, url, token, timeoutMs, configurado: !!token && urlPermitida(url) };
+  const emailPermitido = String(env.IMPACTOS_HYCITE_EMAIL_PERMITIDO || "").trim().toLowerCase();   return { habilitado, url, token, timeoutMs, emailPermitido, configurado: !!token && !!emailPermitido && urlPermitida(url) };
 }
 
 
@@ -157,10 +157,10 @@ export async function cargarLlamante(authorization, deps) {
   const m = String(authorization || "").match(/^Bearer (.+)$/);
   if (!m) return { status: 401, estado: "sin_sesion" };
   let uid;
-  try { uid = (await deps.verifyIdToken(m[1])).uid; } catch { return { status: 401, estado: "sin_sesion" }; }
+  let email = "";   try { const dec = await deps.verifyIdToken(m[1]); uid = dec.uid; email = String(dec.email || "").toLowerCase(); } catch { return { status: 401, estado: "sin_sesion" }; }
   const u = await deps.leerUsuario(uid).catch(() => null);
   if (!u || u.status !== "active") return { status: 403, estado: "sin_permiso" };
-  return { caller: { uid, role: u.role, appId: u.appId } };
+  return { caller: { uid, role: u.role, appId: u.appId, email: email || String(u.email || "").toLowerCase() } };
 }
 const respuesta = (status, body) => ({ status, body });
 const ESTADO_HTTP = { timeout: 504 };
@@ -176,7 +176,7 @@ export async function atender(recurso, { method, authorization, env, deps }) {
   const a = await cargarLlamante(authorization, deps);
   if (!a.caller) return respuesta(a.status, { ok: false, estado: a.estado });
   const tenantId = a.caller.appId;
-  if (!def.roles.includes(a.caller.role) || !TENANT_RE.test(String(tenantId || ""))) return respuesta(403, { ok: false, estado: "sin_permiso" });
+  if (!def.roles.includes(a.caller.role) || !TENANT_RE.test(String(tenantId || ""))) return respuesta(403, { ok: false, estado: "sin_permiso" });   if (a.caller.email !== cfg.emailPermitido) return respuesta(403, { ok: false, estado: "sin_permiso" });
   const h = await comprobarHealth(cfg, deps);
   if (h.bloqueado) { log("puente_bloqueado", h.motivo); deps.alerta?.({ fuente: "hycite", tipo: "puente_no_portal_real" }); return respuesta(503, { ok: false, estado: "puente_bloqueado" }); }
   if (!h.ok) { log("puente_no_disponible", h.fallo || h.motivo); return respuesta(ESTADO_HTTP[h.fallo] || 502, { ok: false, estado: "puente_no_disponible" }); }
