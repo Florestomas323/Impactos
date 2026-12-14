@@ -22,7 +22,7 @@ type Props = {
 const FIJOS = { resumen: ["inicio"], operacion: ["llamadas", "agenda", "servicio"] };
 const GRUPOS = [
   { key: "base", label: "Base de datos", ids: ["__clientes__", "asignaciones"] },
-  { key: "gestion", label: "Gestión", ids: ["reclutamiento", "cobranza", "catalogo", "simulador", "rutas", "cumpleanos"] },
+  { key: "gestion", label: "Gestión", ids: ["reclutamiento", "cobranza", "catalogo", "simulador", "hycite", "rutas", "cumpleanos"] },
   { key: "sistema", label: "Sistema", ids: ["usuarios", "incentivo", "control", "stats", "config"] },
 ] as const;
 const MEMORIA = "impactos_nav_v2";
