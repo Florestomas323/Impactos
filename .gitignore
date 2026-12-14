@@ -4,3 +4,8 @@ dist-ssr/
 *.local
 .vercel
 .DS_Store
+
+# Secretos locales (el puente y Firebase): nunca al repo
+.env
+.env.*
+!.env.example

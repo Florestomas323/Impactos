@@ -27,3 +27,8 @@ export const QA_LOGIN: boolean = (() => {
   const cfg = firebaseConfigOverride();
   return !!cfg?.projectId && cfg.projectId !== FIREBASE_PROD_PROJECT;
 })();
+
+// ═══ OFICINA VIRTUAL HY-CITE (Fase 1, SOLO MOCK) ══════════════════════════
+// Solo decide si se MUESTRA la pestaña (no es secreto). Si los datos llegan o
+// no lo decide SOLO el servidor (ver api/_lib/puenteCore.js).
+export const HYCITE_UI: boolean = ACCESS_V2 && env.VITE_HYCITE_UI === "1";
