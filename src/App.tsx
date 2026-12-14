@@ -9373,7 +9373,6 @@ function AppRoot() {
         </header>
         <main className="flex-1 px-4 py-5 sm:px-6 sm:py-6 lg:px-8 lg:py-7">
           <div className="w-full max-w-[1480px] mx-auto">
-            {!synced && hydrated && <div className="mb-4 flex items-center gap-2 rounded-xl bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D4ED8] px-3.5 py-2 text-xs font-semibold"><span className="w-3.5 h-3.5 border-2 border-[#BFDBFE] border-t-[#2563EB] rounded-full animate-spin shrink-0" />Sincronizando con la nube… mostrando tu última copia guardada.</div>}
             {importMsg && <div className="mb-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-700 font-bold flex items-center justify-between"><Msg>{importMsg}</Msg><button onClick={()=>setImportMsg("")} className="ml-2"><Ico e="✕" /></button></div>}
             {fbError && <div className="mb-4 flex items-start gap-2 bg-red-50 border-2 border-red-300 text-red-700 rounded-xl px-4 py-3 text-sm font-bold">
               <span className="shrink-0"><Ico e="🚨" /></span>
