@@ -295,3 +295,76 @@ test("caché de /health: dos peticiones seguidas = un solo /health", async () =>
   await pedir("cumpleanos", deps(f));
   assert.equal(f.llamadas.filter((l) => l.url.endsWith("/health")).length, 1);
 });
+
+// ── Respuestas con la forma EXACTA que hoy emite el puente (datos ficticios) ──
+const sobrePuente = (items) => ({ ok: true, mock: false, portalReal: true, fuente: "portal_real", tenant: "impactos", tenantId: "impactos",
+  fecha: "2026-12-14", zona: "America/Chicago", zonaHoraria: "America/Chicago", actualizadoEn: "2026-12-14T14:58:00.000Z", items, data: items });
+test("forma real del puente: cumpleaños del mes y pagos de hoy llegan con conteos y hora de actualización", async () => {
+  const f = puenteFalso({ "/health": salud,
+    [RUTA_C]: () => json(200, sobrePuente([{ clienteId: "FIC-1", nombre: "Cliente Ficticio A", diaMes: "12-03" }, { clienteId: "a1b2c3d4e5f6a1b2c3d4e5f6", nombre: "Cliente Ficticio B", diaMes: "12-28" }])),
+    [RUTA_P]: () => json(200, sobrePuente([{ pagoId: "0123456789abcdef01234567", clienteId: "L-1", nombre: "Ana Ficticia", montoCentavos: 2550, moneda: "USD", fecha: "2026-12-14", estado: "recibido" }])) });
+  const c = await pedir("cumpleanos", deps(f));
+  assert.equal(c.status, 200); assert.equal(c.body.items.length, 2); assert.equal(c.body.actualizadoEn, "2026-12-14T14:58:00.000Z");
+  const p = await pedir("pagos-diarios", deps(f));
+  assert.equal(p.status, 200); assert.equal(p.body.items.length, 1); assert.equal(p.body.totalRecibidoCentavos, 2550);
+});
+for (const [motivo, estado] of [["datos_en_preparacion", "datos_en_preparacion"], ["reporte_no_disponible", "reporte_no_disponible"], ["sesion_vencida", "sesion_portal_vencida"], ["sesion_no_vinculada", "sesion_portal_vencida"]]) {
+  test(`puente 503 ${motivo} => ${estado}, sin reintento ni datos`, async () => {
+    const f = puenteFalso({ "/health": salud, [RUTA_C]: () => json(503, { error: motivo }) });
+    const r = await pedir("cumpleanos", deps(f));
+    assert.equal(r.status, 503); assert.equal(r.body.estado, estado); assert.equal(r.body.items, undefined);
+    assert.equal(f.llamadas.filter((l) => l.url.includes(RUTA_C)).length, 1);
+  });
+}
+test("puente 503 con motivo desconocido => puente_no_disponible (con reintento)", async () => {
+  const f = puenteFalso({ "/health": salud, [RUTA_C]: () => json(503, { error: "otra_cosa" }) });
+  const r = await pedir("cumpleanos", deps(f));
+  assert.equal(r.body.estado, "puente_no_disponible");
+  assert.equal(f.llamadas.filter((l) => l.url.includes(RUTA_C)).length, 2);
+});
+
+// ── Lecturas nuevas (clientes, cobranza, ventas, compras, productos) ─────────
+const sobre = (items) => ({ ok: true, mock: false, portalReal: true, fuente: "portal_real", tenantId: "impactos", fecha: "2026-12-14", zonaHoraria: "America/Chicago", actualizadoEn: "2026-12-14T14:59:00.000Z", items });
+const CLIENTE = { clienteId: "F0001", nombre: "Cliente Ficticio", saldoCentavos: 12000, moneda: "USD", ultimoPedido: "2026-01-15", moroso: 500, nivel: "A", emprendedor: "Vendedor Ficticio", estado: "Actual" };
+
+test("lecturas nuevas: clientes y cobranza pasan solo los campos del esquema", async () => {
+  for (const recurso of ["clientes", "cobranza"]) {
+    _resetHealthCache();
+    const f = puenteFalso({ "/health": salud(), [`/v1/tenants/impactos/${recurso}`]: json(200, sobre([{ ...CLIENTE, telefono: "555", correo: "x@ejemplo.invalid" }])) });
+    const r = await pedir(recurso, deps(f));
+    assert.equal(r.status, 200, recurso);
+    assert.equal(r.body.items.length, 1);
+    assert.ok(!("telefono" in r.body.items[0]) && !("correo" in r.body.items[0]));
+    assert.equal(r.body.actualizadoEn, "2026-12-14T14:59:00.000Z");
+  }
+});
+test("lecturas nuevas: ventas, compras y productos válidos", async () => {
+  const casos = {
+    ventas: { ordenId: "O1", volumenCentavos: -1500, moneda: "USD", fechaOrden: "2026-12-01", fechaProceso: null, clienteId: "F0001", distribuidor: "D1", emprendedor: null, reclutador: null },
+    compras: { compraId: "abc", distribuidor: "D1", nombre: "Distribuidor Ficticio", actualCentavos: 100, anteriorCentavos: null, moneda: "USD", variacion: "5%" },
+    productos: { productoId: "p1", cliente: "Cliente Ficticio", articulos: "Olla ficticia", fecha: "2026-12-01" },
+  };
+  for (const [recurso, item] of Object.entries(casos)) {
+    _resetHealthCache();
+    const f = puenteFalso({ "/health": salud(), [`/v1/tenants/impactos/${recurso}`]: json(200, sobre([item])) });
+    const r = await pedir(recurso, deps(f));
+    assert.equal(r.status, 200, recurso); assert.equal(r.body.items.length, 1);
+  }
+});
+test("lecturas nuevas: item raro, mock o 503 honesto => nunca datos inventados", async () => {
+  let f = puenteFalso({ "/health": salud(), "/v1/tenants/impactos/ventas": json(200, sobre([{ ordenId: "O 1 <x>", volumenCentavos: 1 }])) });
+  assert.equal((await pedir("ventas", deps(f))).body.estado, "puente_no_disponible");
+  _resetHealthCache();
+  f = puenteFalso({ "/health": salud(), "/v1/tenants/impactos/clientes": json(200, { ...sobre([CLIENTE]), mock: true }) });
+  assert.equal((await pedir("clientes", deps(f))).body.estado, "puente_bloqueado");
+  _resetHealthCache();
+  f = puenteFalso({ "/health": salud(), "/v1/tenants/impactos/compras": json(503, { error: "reporte_no_disponible" }) });
+  const r = await pedir("compras", deps(f));
+  assert.equal(r.status, 503); assert.equal(r.body.estado, "reporte_no_disponible");
+});
+test("ruta dinámica: solo recursos de la lista", async () => {
+  const { default: h } = await import("../api/hycite/[recurso].js");
+  const res = { headers: {}, setHeader(k, v) { this.headers[k] = v; }, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
+  h({ query: { recurso: "aplicar-pagos" }, method: "GET", headers: {} }, res);
+  assert.equal(res.code, 404);
+});

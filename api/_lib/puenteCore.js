@@ -24,7 +24,15 @@ export const RECURSOS = {
   health: { ruta: null, roles: ["super_admin", "distribuidor"] },
   cumpleanos: { ruta: "cumpleanos", roles: ["super_admin", "distribuidor"] },
   "pagos-diarios": { ruta: "pagos-diarios", roles: ["super_admin", "distribuidor"] },
+  // Fase 1 ampliada: lecturas de tablas de consulta del portal (solo GET en el puente).
+  clientes: { ruta: "clientes", roles: ["super_admin", "distribuidor"] },
+  cobranza: { ruta: "cobranza", roles: ["super_admin", "distribuidor"] },
+  ventas: { ruta: "ventas", roles: ["super_admin", "distribuidor"] },
+  compras: { ruta: "compras", roles: ["super_admin", "distribuidor"] },
+  productos: { ruta: "productos", roles: ["super_admin", "distribuidor"] },
 };
+// Recursos servidos por la ruta dinámica api/hycite/[recurso].js.
+export const RECURSOS_LISTA = ["clientes", "cobranza", "ventas", "compras", "productos"];
 
 
 const TENANT_RE = /^[a-z0-9][a-z0-9_-]{1,40}$/; // mismo formato que appId
@@ -80,13 +88,13 @@ export function validarSobre(j) {
   return { ok: true };
 }
 export function validarHealth(j) { return validarSobre(j); }
-function validarDatos(j, { tenantId, fecha }) {
+function validarDatos(j, { tenantId, fecha }, max = MAX_ITEMS) {
   const s = validarSobre(j);
   if (!s.ok) return s;
   if (j.tenantId !== tenantId) return { invalido: true, motivo: "otro_tenant" };
   if (j.fecha !== fecha) return { invalido: true, motivo: "otra_fecha" };
   if (j.zonaHoraria !== ZONA) return { invalido: true, motivo: "zona" };
-  if (!Array.isArray(j.items) || j.items.length > MAX_ITEMS) return { invalido: true, motivo: "items" };
+  if (!Array.isArray(j.items) || j.items.length > max) return { invalido: true, motivo: "items" };
   return { ok: true };
 }
 export function validarCumpleanos(j, ctx) {
@@ -118,6 +126,47 @@ export function validarPagos(j, ctx) {
   }
   return { ok: true, datos: { items, totalRecibidoCentavos } };
 }
+// ── Lecturas nuevas: esquema estricto por campo; lo que no está aquí no pasa al navegador ──
+const MAX_LISTA = 3000;
+const ent = (v) => v === null || v === undefined || (Number.isInteger(v) && Math.abs(v) <= 1_000_000_000);
+const optTxt = (v, max) => v === null || v === undefined || (typeof v === "string" && v.length <= max);
+const optFecha = (v) => v === null || v === undefined || FECHA_RE.test(v);
+const ESQUEMAS = {
+  clientes: { id: "clienteId", campos: { clienteId: "id", nombre: ["txt", 120], saldoCentavos: "ent", ultimoPedido: "fecha", moroso: "entOTxt", nivel: ["opt", 20], emprendedor: ["opt", 60], estado: ["opt", 30] } },
+  ventas: { id: "ordenId", campos: { ordenId: "id", volumenCentavos: "ent", fechaOrden: "fecha", fechaProceso: "fecha", clienteId: "optId", distribuidor: ["opt", 30], emprendedor: ["opt", 60], reclutador: ["opt", 60] } },
+  compras: { id: "compraId", campos: { compraId: "id", distribuidor: ["txt", 30], nombre: ["txt", 120], actualCentavos: "ent", anteriorCentavos: "ent", variacion: ["opt", 12] } },
+  productos: { id: "productoId", campos: { productoId: "id", cliente: ["txt", 120], articulos: ["txt", 300], fecha: "fecha" } },
+};
+ESQUEMAS.cobranza = ESQUEMAS.clientes;
+function campoOk(tipo, v) {
+  if (tipo === "id") return ID_RE.test(String(v));
+  if (tipo === "optId") return v === null || v === undefined || ID_RE.test(String(v));
+  if (tipo === "ent") return ent(v);
+  if (tipo === "fecha") return optFecha(v);
+  if (tipo === "entOTxt") return ent(v) || optTxt(v, 20);
+  if (tipo[0] === "txt") return txt(v, tipo[1]);
+  if (tipo[0] === "opt") return optTxt(v, tipo[1]);
+  return false;
+}
+export function validarLista(recurso, j, ctx) {
+  const esq = ESQUEMAS[recurso];
+  if (!esq) return { invalido: true, motivo: "recurso" };
+  const v = validarDatos(j, ctx, MAX_LISTA);
+  if (!v.ok) return v;
+  const items = [];
+  for (const it of j.items) {
+    if (!it || typeof it !== "object") return { invalido: true, motivo: "item" };
+    if (it.tenantId !== undefined && it.tenantId !== ctx.tenantId) return { invalido: true, motivo: "otro_tenant" };
+    const limpio = {};
+    for (const [k, tipo] of Object.entries(esq.campos)) {
+      if (!campoOk(tipo, it[k])) return { invalido: true, motivo: "item" };
+      limpio[k] = it[k] === undefined ? null : (typeof it[k] === "string" ? it[k].trim() : it[k]);
+    }
+    if (it.moneda !== undefined && it.moneda !== "USD") return { invalido: true, motivo: "item" };
+    items.push(limpio);
+  }
+  return { ok: true, datos: { items } };
+}
 export async function pedirPuente(cfg, ruta, fetchImpl) {
   for (let intento = 1; intento <= 2; intento++) {
     const ctrl = new AbortController();
@@ -129,6 +178,11 @@ export async function pedirPuente(cfg, ruta, fetchImpl) {
         signal: ctrl.signal,
         redirect: "error",
       });
+      // 503 del puente con motivo conocido: se informa tal cual y sin reintentar.
+      if (r.status === 503) {
+        const motivo = await r.json().then((j) => j && j.error).catch(() => null);
+        if (MOTIVOS_PUENTE[motivo]) return { fallo: motivo };
+      }
       if (r.status >= 500) { if (intento === 1) continue; return { fallo: "http_5xx" }; }
       if (r.status !== 200) return { fallo: "http_" + r.status };
       const texto = await r.text();
@@ -162,6 +216,14 @@ export async function cargarLlamante(authorization, deps) {
   if (!u || u.status !== "active") return { status: 403, estado: "sin_permiso" };
   return { caller: { uid, role: u.role, appId: u.appId, email: email || String(u.email || "").toLowerCase() } };
 }
+// Motivos honestos que el puente devuelve con 503 → estado que ve ImpactOS.
+export const MOTIVOS_PUENTE = {
+  datos_en_preparacion: "datos_en_preparacion",
+  reporte_no_disponible: "reporte_no_disponible",
+  sesion_vencida: "sesion_portal_vencida",
+  sesion_no_vinculada: "sesion_portal_vencida",
+};
+const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 const respuesta = (status, body) => ({ status, body });
 const ESTADO_HTTP = { timeout: 504 };
 export async function atender(recurso, { method, authorization, env, deps }) {
@@ -184,12 +246,14 @@ export async function atender(recurso, { method, authorization, env, deps }) {
   const fecha = fechaChicago(deps.now());
   const ruta = "/" + VERSION_CONTRATO + "/tenants/" + encodeURIComponent(tenantId) + "/" + def.ruta + "?fecha=" + fecha;
   const r = await pedirPuente(cfg, ruta, deps.fetch);
+  if (!r.ok && MOTIVOS_PUENTE[r.fallo]) { log(MOTIVOS_PUENTE[r.fallo], r.fallo); return respuesta(503, { ok: false, estado: MOTIVOS_PUENTE[r.fallo] }); }
   if (!r.ok) { log("puente_no_disponible", r.fallo); return respuesta(ESTADO_HTTP[r.fallo] || 502, { ok: false, estado: "puente_no_disponible" }); }
   const ctx = { tenantId, fecha };
-  const v = recurso === "cumpleanos" ? validarCumpleanos(r.json, ctx) : validarPagos(r.json, ctx);
+  const v = recurso === "cumpleanos" ? validarCumpleanos(r.json, ctx) : recurso === "pagos-diarios" ? validarPagos(r.json, ctx) : validarLista(recurso, r.json, ctx);
   if (v.bloqueado) { log("puente_bloqueado", v.motivo); deps.alerta?.({ fuente: "hycite", tipo: "puente_no_portal_real" }); return respuesta(503, { ok: false, estado: "puente_bloqueado" }); }
   if (!v.ok) { log("puente_no_disponible", v.motivo); if (v.motivo === "otro_tenant") deps.alerta?.({ fuente: "hycite", tipo: "otro_tenant" }); return respuesta(502, { ok: false, estado: "puente_no_disponible" }); }
   log("ok");
-  return respuesta(200, { ok: true, estado: "ok", fuente: "portal_real", fecha, zonaHoraria: ZONA, ...v.datos });
+  const actualizadoEn = typeof r.json.actualizadoEn === "string" && ISO_RE.test(r.json.actualizadoEn) ? r.json.actualizadoEn : undefined;
+  return respuesta(200, { ok: true, estado: "ok", fuente: "portal_real", fecha, zonaHoraria: ZONA, ...(actualizadoEn ? { actualizadoEn } : {}), ...v.datos });
 
 }
