@@ -37,7 +37,10 @@ import { BRAND } from "./theme";
 import { asList } from "./services/assignments";
 
 import { CUENTA_ROOT, CUENTA_ROOT_DATOS, SEMILLA_CUENTAS, CUENTAS_DINAMICAS, setCuentasDinamicas, todasLasCuentas, cuentaAutorizada, cuentaDeEmail } from "./auth/accounts";
-import { unirHistorial } from "./utils/history";
+import { DOC_MISC, partirEstado, parseIdDoc, unirDocs } from "./services/fragmentos";
+import { mergeBase, repararIdsEstado } from "./services/sincronizacion";
+import { crearGuardado } from "./services/guardado";
+import { LimpiezaDuplicados } from "./components/database/LimpiezaDuplicados";
 import { genId } from "./utils/ids";
 import { CobranzaSection } from "./modules/collections/CobranzaSection";
 import { HyciteSection } from "./modules/hycite/HyciteSection";
@@ -83,38 +86,8 @@ const FIRESTORE_COL = "crm_telemarketing";
 // ── PARTICIÓN POR SECCIONES (límite de Firestore: 1 MB por documento) ──
 // Cada sección grande vive en su propio documento → cada una tiene su propio 1 MB.
 // Todo lo demás (callLog, config, incentivos, etc.) va junto en "sec_misc".
-const SECCIONES_DOC = ["agregados","referidos","prospectos","distribucion","appts","cobranza","reclutamiento"];
-const DOC_MISC = "sec_misc";
+// El reparto en fragmentos (por tamaño en bytes) vive en src/services/fragmentos.ts.
 
-// ── FRAGMENTACIÓN 5x: las bases de datos pesadas se reparten en 5 documentos ──
-// cada una (5 MB de capacidad por base). appts y reclutamiento siguen en 1 doc.
-const SECCIONES_5 = ["agregados","referidos","prospectos","distribucion","cobranza","docsSocios","appts"];
-const SECCIONES_1 = ["reclutamiento"];
-const N_FRAG = 5;
-
-// Divide un arreglo en N_FRAG tramos contiguos.
-function fragArray(arr){
-  const a = Array.isArray(arr) ? arr : [];
-  const tam = Math.ceil(a.length / N_FRAG) || 0;
-  const out = [];
-  for(let i=0;i<N_FRAG;i++) out.push(tam ? a.slice(i*tam, (i+1)*tam) : []);
-  return out;
-}
-// Divide las entradas de un objeto (claves ordenadas) en N_FRAG tramos.
-function fragObjeto(obj){
-  const claves = Object.keys(obj||{}).sort();
-  const tam = Math.ceil(claves.length / N_FRAG) || 0;
-  const out = [];
-  for(let i=0;i<N_FRAG;i++){
-    const o = {};
-    (tam ? claves.slice(i*tam,(i+1)*tam) : []).forEach(k=>{ o[k]=obj[k]; });
-    out.push(o);
-  }
-  return out;
-}
-
-// Reparte el estado completo en documentos fragmentados. GENÉRICO sobre las
-// claves: ninguna clave del estado puede perderse.
 // ── Caché local en IndexedDB: guarda el estado COMPLETO sin el límite de 5 MB
 // de localStorage (que se llenó en silencio y dejaba el caché congelado). ──
 const idbCache = {
@@ -150,62 +123,6 @@ const idbCache = {
     } catch {}
   }
 };
-function partirEstado(estado){
-  const docs = {};
-  const misc = {};
-  Object.keys(estado || {}).forEach(k => {
-    if(k === "cobranza"){
-      // cobranza: los clientes (clientesData) se fragmentan; el resto (cfg,
-      // meses, reportesFin, recurrentes…) viaja en el fragmento _1.
-      const cb = estado.cobranza || {};
-      const resto = {};
-      Object.keys(cb).forEach(kk => { if(kk !== "clientesData") resto[kk] = cb[kk]; });
-      const tieneCD = Object.prototype.hasOwnProperty.call(cb, "clientesData");
-      const frags = fragObjeto(cb.clientesData || {});
-      for(let i=0;i<N_FRAG;i++){
-        const base = i===0 ? { ...resto } : {};
-        if(tieneCD) base.clientesData = frags[i];
-        docs["sec_cobranza_"+(i+1)] = base;
-      }
-    } else if(SECCIONES_5.includes(k)){
-      const frags = Array.isArray(estado[k]) ? fragArray(estado[k]) : fragObjeto(estado[k]);
-      for(let i=0;i<N_FRAG;i++) docs["sec_"+k+"_"+(i+1)] = frags[i];
-    } else if(SECCIONES_1.includes(k)){
-      docs["sec_" + k] = estado[k];
-    } else {
-      misc[k] = estado[k];
-    }
-  });
-  docs[DOC_MISC] = misc;
-  return docs;
-}
-// Une los documentos fragmentados de vuelta en un solo estado.
-function unirDocs(mapa){
-  const estado = { ...(mapa[DOC_MISC] || {}) };
-  SECCIONES_1.forEach(s => { if(mapa["sec_" + s] !== undefined) estado[s] = mapa["sec_" + s]; });
-  SECCIONES_5.forEach(s => {
-    const frags = [];
-    for(let i=1;i<=N_FRAG;i++) if(mapa["sec_"+s+"_"+i] !== undefined) frags.push(mapa["sec_"+s+"_"+i]);
-    if(!frags.length) return;
-    if(s === "cobranza"){
-      const cb = {}; const clientes = {}; let tuvoCD = false;
-      frags.forEach((f,ix) => {
-        Object.keys(f||{}).forEach(kk => {
-          if(kk === "clientesData"){ tuvoCD = true; Object.assign(clientes, f[kk] || {}); }
-          else if(ix === 0) cb[kk] = f[kk];
-        });
-      });
-      if(tuvoCD) cb.clientesData = clientes;
-      estado.cobranza = cb;
-    } else if(frags.every(f => Array.isArray(f))){
-      estado[s] = [].concat(...frags);
-    } else {
-      estado[s] = Object.assign({}, ...frags);
-    }
-  });
-  return estado;
-}
-
 // ══ DÍA LOCAL (Texas), no UTC ════════════════════════════════════════════════
 // ANTES: "hoy" se calculaba con toISOString() = día UTC. Entre las ~6pm y
 // medianoche de Texas, UTC ya va en "mañana": una llamada de las 7:30pm caía
@@ -272,57 +189,7 @@ function conteoLlamadas(data, callLog){
   });
   return out;
 }
-// ── FUSIÓN PROTECTORA DE BASES: al recibir una base desde Firebase, se UNE
-// con la local por cliente: el historial y las notas NUNCA se pierden aunque
-// otro dispositivo (con estado viejo) escriba encima. eliminado se propaga
-// con OR y ultimo_llamado toma el más reciente. Escalares: manda lo remoto.
-// Historial compartido modularizado en src/utils/history.ts
-function mergeClienteBase(loc, rem){
-  if(!loc) return rem; if(!rem) return loc;
-  const m = { ...loc, ...rem }; // escalares: manda lo remoto (última edición)
-  m.historial = unirHistorial(loc.historial, rem.historial);
-  // "notas" tiene DOS formatos según la antigüedad del cliente: texto plano o
-  // arreglo [{texto,fecha,agente}]. Se fusionan respetando el formato — jamás
-  // se convierte un arreglo en texto (eso creaba notas fantasma letra por letra).
-  const lN = loc.notas, rN = rem.notas;
-  if(Array.isArray(lN) || Array.isArray(rN)){
-    const arrL = Array.isArray(lN) ? lN : [];
-    const arrR = Array.isArray(rN) ? rN : [];
-    const vistosN = new Set(); const unidas = [];
-    [...arrR, ...arrL].forEach(x=>{
-      if(!x || typeof x !== "object" || !(x.texto||"").trim()) return;
-      const k = (x.fecha||"") + "|" + x.texto;
-      if(vistosN.has(k)) return; vistosN.add(k); unidas.push(x);
-    });
-    unidas.sort((a,b)=>String(a.fecha||"").localeCompare(String(b.fecha||"")));
-    m.notas = unidas;
-  } else if((lN||"") && (rN||"") && lN !== rN){
-    m.notas = String(rN).includes(String(lN)) ? rN : String(lN).includes(String(rN)) ? lN : (rN + "\n" + lN);
-  } else m.notas = rN || lN || "";
-  m.eliminado = !!(loc.eliminado || rem.eliminado);
-  const ul = [loc.ultimo_llamado||"", rem.ultimo_llamado||""].sort();
-  if(ul[1]) m.ultimo_llamado = ul[1];
-  if(loc.referidos || rem.referidos){
-    // anfitriones: gana la versión con MÁS información en sus referidos
-    const peso = arr => (arr||[]).reduce((t,r)=>t+lst(r.historial).length+((r.notas||"").length?1:0),0) + (arr||[]).length;
-    m.referidos = peso(loc.referidos) > peso(rem.referidos) ? loc.referidos : rem.referidos;
-  }
-  return m;
-}
-function mergeBase(local, remoto){
-  if(!Array.isArray(remoto)) return remoto;
-  if(!Array.isArray(local) || !local.length) return remoto;
-  const locById = {}; local.forEach(c=>{ if(c && c.id!=null) locById[String(c.id)] = c; });
-  const vistos = new Set();
-  const out = remoto.map(r=>{
-    const id = String(r && r.id); vistos.add(id);
-    return mergeClienteBase(locById[id], r);
-  });
-  // clientes locales que lo remoto aún no tiene (recién creados, subida pendiente).
-  // Los eliminados NO se re-agregan: así el vaciado de papelera remoto se respeta.
-  local.forEach(c=>{ if(c && c.id!=null && !vistos.has(String(c.id)) && !c.eliminado) out.push(c); });
-  return out;
-}
+// La fusión de bases por cliente (mergeBase) vive en src/services/sincronizacion.ts
 // ── FUSIÓN DE NOTIFICACIONES: base = lo remoto (los borrados se propagan),
 // leidoPor se UNE por id (marcar leída nunca se revierte) y las notificaciones
 // locales muy recientes (subida pendiente) se conservan.
@@ -740,7 +607,31 @@ function useSharedState(authReady) {
     try { return !!localStorage.getItem("crm_fb_v1"); } catch { return false; }
   });
   const [fbError, setFbError] = useState("");
-  const lastJsonDoc = useRef({});   // por documento: último JSON visto/escrito (corta ecos)
+  // Cola de guardado (src/services/guardado.ts): corta ecos, nunca reintenta en bucle.
+  const guardadoRef = useRef(null);
+  if(!guardadoRef.current) guardadoRef.current = crearGuardado({
+    escribir: async (docs)=>{
+      const db = await getDB();
+      const col = db.collection(FIRESTORE_COL);
+      const batch = db.batch();
+      docs.forEach(([id, payload]) => batch.set(col.doc(id), { payload }));
+      await batch.commit();
+    },
+    alFallar: ({ tipo, ids, error })=>{
+      const nombre = [...new Set(ids.map(id => id === DOC_MISC ? "configuración" : (parseIdDoc(id)?.sec || id.slice(4))))].join(", ");
+      if(error) console.error("Guardado rechazado", ids, error?.code || error);
+      setFbError(
+        tipo==="permiso" ? "⛔ Este usuario NO tiene permiso para GUARDAR en la nube (reglas de Firestore) — sus cambios quedan solo en este teléfono. Avísale a Tomas."
+        : tipo==="tamano" ? "⚠️ La sección \"" + nombre + "\" superó su límite de tamaño — el último cambio NO se guardó en la nube. Avísale a Tomas."
+        : tipo==="ciclo" ? "⚠️ Se detuvo el guardado automático de \"" + nombre + "\": otro aparato está cambiando lo mismo una y otra vez. Cierra ImpactOS en los demás aparatos, vuelve a abrirlo y toca Reintentar."
+        : "⚠️ No se pudo guardar \"" + nombre + "\" en la nube. El cambio quedó en este aparato: toca Reintentar cuando tengas conexión.");
+    },
+    alGuardar: ()=> setFbError(f => f && f.startsWith("⚠️") ? "" : f),
+  });
+  // Distingue un cambio hecho por la persona de uno que trajo la nube: solo el primero
+  // puede volver a intentar un guardado que falló.
+  const revUsuario = useRef(0), revGuardada = useRef(0);
+  const setStateUsuario = useCallback(fn=>{ revUsuario.current++; setStateRaw(fn); },[]);
   const unsub       = useRef(null);
   // ── RECONEXIÓN AUTOMÁTICA: si la escucha de Firebase muere, se re-suscribe sola ──
   const [connTick, setConnTick] = useState(0); // cambiarlo re-dispara la conexión
@@ -754,6 +645,7 @@ function useSharedState(authReady) {
   const reintentarAhora = useCallback(()=>{
     clearTimeout(retryTimer.current);
     retryDelay.current = 5000;
+    guardadoRef.current.reintentar();
     setFbError("📡 Reintentando conexión…");
     setConnTick(t=>t+1);
   },[]);
@@ -786,7 +678,7 @@ function useSharedState(authReady) {
           if(!guia.exists){
             const legado = await col.doc("state").get();
             const base = (legado.exists && legado.data()?.payload) ? legado.data().payload : initial;
-            const docs = partirEstado(base);
+            const { docs } = partirEstado(base);
             const batch = db.batch();
             Object.keys(docs).forEach(id => batch.set(col.doc(id), { payload: docs[id] }));
             await batch.commit();
@@ -799,7 +691,7 @@ function useSharedState(authReady) {
                 const d = await col.doc("sec_" + sn).get();
                 if(d.exists && d.data()?.payload !== undefined) base[sn] = d.data().payload;
               }
-              const docs = partirEstado(base);
+              const { docs } = partirEstado(base);
               const batch = db.batch();
               Object.keys(docs).forEach(id => batch.set(col.doc(id), { payload: docs[id] }));
               await batch.commit();
@@ -810,9 +702,10 @@ function useSharedState(authReady) {
               if(!guiaA.exists){
                 const viejo = await col.doc("sec_appts").get();
                 const arr = (viejo.exists && Array.isArray(viejo.data()?.payload)) ? viejo.data().payload : [];
-                const frags = fragArray(arr);
+                const { docs } = partirEstado({ appts: arr });
+                delete docs[DOC_MISC];
                 const batch = db.batch();
-                for(let i=0;i<N_FRAG;i++) batch.set(col.doc("sec_appts_"+(i+1)), { payload: frags[i] });
+                Object.keys(docs).forEach(id => batch.set(col.doc(id), { payload: docs[id] }));
                 await batch.commit();
               }
             }
@@ -822,45 +715,24 @@ function useSharedState(authReady) {
 
       // ── Escucha en tiempo real de TODOS los documentos de sección (INMEDIATA) ──
       unsub.current = col.onSnapshot(qs=>{
-        const cambios = {};
-        let hubo = false;
         const LEGADO_V1 = ["sec_agregados","sec_referidos","sec_prospectos","sec_distribucion","sec_cobranza","sec_appts"];
-        qs.forEach(doc=>{
-          if(doc.id === "state" || LEGADO_V1.includes(doc.id)) return; // legados: solo respaldo
+        const llegaron = {};
+        // Solo los documentos que cambiaron (el primer aviso los trae todos).
+        qs.docChanges().forEach(({ type, doc })=>{
+          if(type === "removed" || !(doc.id === DOC_MISC || doc.id.startsWith("sec_")) || LEGADO_V1.includes(doc.id)) return; // legados: solo respaldo
           const payload = doc.data()?.payload;
-          if(payload === undefined) return;
-          const json = JSON.stringify(payload);
-          if(json !== lastJsonDoc.current[doc.id]){
-            lastJsonDoc.current[doc.id] = json;
-            cambios[doc.id] = payload;
-            hubo = true;
-          }
+          if(payload !== undefined) llegaron[doc.id] = payload;
         });
+        // Trae completas SOLO las secciones tocadas: un aviso de cobranza jamás toca agregados.
+        const mapa = guardadoRef.current.recibir(llegaron);
         primerSnapRef.current = true;
         setPrimerSnap(true);
-        if(hubo){
+        if(mapa){
+          const todo = unirDocs(mapa);
           setStateRaw(s=>{
-            // 1) ¿Qué SECCIONES tocaron los documentos que cambiaron? Solo esas se
-            //    reconstruyen — un snapshot de cobranza jamás toca agregados, y las
-            //    ediciones locales aún no guardadas de otras secciones quedan intactas.
-            const seccionesTocadas = new Set();
-            let tocoMisc = false;
-            Object.keys(cambios).forEach(id=>{
-              if(id === DOC_MISC){ tocoMisc = true; return; }
-              const m = id.match(/^sec_(.+?)(?:_\d+)?$/);
-              if(m) seccionesTocadas.add(m[1]);
-            });
-            // 2) Mapa completo (últimos JSON conocidos, ya incluyen los cambios)
-            const mapa = {};
-            Object.keys(lastJsonDoc.current).forEach(id=>{
-              if(id === "state") return;
-              try { mapa[id] = JSON.parse(lastJsonDoc.current[id]); } catch {}
-            });
-            const todo = unirDocs(mapa);
             const parcial = {};
-            if(tocoMisc) Object.assign(parcial, mapa[DOC_MISC] || {});
-            seccionesTocadas.forEach(sec=>{ if(todo[sec] !== undefined) parcial[sec] = todo[sec]; });
-            // 3) FUSIONES PROTECTORAS: nada de lo escrito localmente se pierde.
+            Object.assign(parcial, todo);
+            // FUSIONES PROTECTORAS: nada de lo escrito localmente se pierde.
             //    callLog por máximo; historial/notas de las bases se UNEN por cliente;
             //    notificaciones unen leidoPor (marcar leída nunca se revierte).
             if(Object.prototype.hasOwnProperty.call(parcial, "callLog")) parcial.callLog = mergeCallLog(s.callLog, parcial.callLog);
@@ -870,7 +742,7 @@ function useSharedState(authReady) {
             if(Object.prototype.hasOwnProperty.call(parcial, "cobranza")) parcial.cobranza = mergeCobranza(s.cobranza, parcial.cobranza);
             if(Object.prototype.hasOwnProperty.call(parcial, "notificaciones")) parcial.notificaciones = mergeNotifs(s.notificaciones, parcial.notificaciones);
             if(Object.prototype.hasOwnProperty.call(parcial, "cumpleNotifs")) parcial.cumpleNotifs = { ...(parcial.cumpleNotifs||{}), ...(s.cumpleNotifs||{}) };
-            // Reparar IDs duplicados/vacíos al recibir (no destructivo).
+            // IDs vacíos o repetidos: resultado determinista (ver sincronizacion.ts).
             const fusionado = repararIdsEstado({ ...s, ...parcial });
             idbCache.set("estado", fusionado);
             try { localStorage.removeItem("crm_fb_v1"); } catch {} // el caché viejo (congelado por cuota) se retira
@@ -910,37 +782,12 @@ function useSharedState(authReady) {
     // No subir NADA hasta haber recibido el primer snapshot: así nunca escribimos
     // una base reconstruida de forma incompleta encima de la de la nube.
     if(!primerSnap) return;
-    const docs = partirEstado(state);
-    const pendientes = [];
-    Object.keys(docs).forEach(id=>{
-      const json = JSON.stringify(docs[id]);
-      if(json !== lastJsonDoc.current[id]){
-        const previo = lastJsonDoc.current[id]; // para desmarcar si el guardado falla
-        lastJsonDoc.current[id] = json;
-        pendientes.push([id, docs[id], previo, json]);
-      }
-    });
-    if(!pendientes.length) return;
-    idbCache.set("estado", state);
-    getDB().then(db=>{
-      const col = db.collection(FIRESTORE_COL);
-      pendientes.forEach(([id, payload, previo, json]) => col.doc(id).set({ payload }).catch(err=>{
-        // Falló el guardado: se DESMARCA para que el próximo cambio lo reintente
-        // (antes quedaba marcado como guardado y el fallo era permanente y silencioso).
-        if(lastJsonDoc.current[id] === json) lastJsonDoc.current[id] = previo;
-        const nombre = id === DOC_MISC ? "configuración" : id.slice(4);
-        if(String(err?.message||"").toLowerCase().includes("size") || String(err?.message||"").toLowerCase().includes("bytes") || String(err?.code||"")==="invalid-argument"){
-          setFbError("⚠️ La sección \"" + nombre + "\" superó su límite de tamaño — el último cambio NO se guardó en la nube. Avísale a Tomas.");
-        } else if(String(err?.code||"")==="permission-denied"){
-          setFbError("⛔ Este usuario NO tiene permiso para GUARDAR en la nube (reglas de Firestore) — sus cambios quedan solo en este teléfono. Avísale a Tomas.");
-        } else {
-          setFbError("⚠️ No se pudo guardar \"" + nombre + "\" en la nube (¿sin conexión?). Se reintentará automáticamente.");
-        }
-      }));
-    }).catch(()=>{});
+    const porUsuario = revUsuario.current !== revGuardada.current;
+    revGuardada.current = revUsuario.current;
+    if(guardadoRef.current.guardar(state, porUsuario)) idbCache.set("estado", state);
   },[state, synced, primerSnap, connTick]); // connTick: al reconectar se re-empujan los pendientes
 
-  return [state, setStateRaw, synced, fbError, reintentarAhora, hydrated];
+  return [state, setStateUsuario, synced, fbError, reintentarAhora, hydrated];
 }
 
 // ─── UI PRIMITIVES ────────────────────────────────────────────
@@ -1020,42 +867,7 @@ function soloNum(t){ return (t||"").toString().replace(/[^0-9]/g,""); }
 // id y al editar/borrar uno se afecta el otro. Este generador combina timestamp +
 // contador incremental + base36 aleatorio → id ÚNICO garantizado, siempre string.
 // IDs modularizados en src/utils/ids.ts
-// Repara IDs DUPLICADOS o vacíos en una lista de registros, SIN borrar datos.
-// Si dos clientes comparten id (por el bug viejo de Date.now()+Math.random()), al
-// segundo y siguientes se les asigna un id nuevo único. Devuelve {lista, reparados}.
-function repararIdsLista(lista){
-  if(!Array.isArray(lista)) return { lista, reparados:0 };
-  const vistos = new Set();
-  let reparados = 0;
-  const out = lista.map(item=>{
-    if(!item || typeof item!=="object") return item;
-    let id = item.id;
-    const idStr = (id===undefined||id===null) ? "" : String(id);
-    if(idStr==="" || vistos.has(idStr)){
-      reparados++;
-      const nuevo = genId();
-      vistos.add(nuevo);
-      return { ...item, id: nuevo };
-    }
-    vistos.add(idStr);
-    return item;
-  });
-  return { lista: out, reparados };
-}
-// Repara IDs duplicados en TODAS las secciones de clientes del estado.
-function repararIdsEstado(estado){
-  if(!estado || typeof estado!=="object") return estado;
-  const secciones = ["agregados","prospectos","distribucion","referidos"];
-  let totalRep = 0;
-  const nuevo = { ...estado };
-  secciones.forEach(sec=>{
-    if(Array.isArray(nuevo[sec])){
-      const { lista, reparados } = repararIdsLista(nuevo[sec]);
-      if(reparados>0){ nuevo[sec] = lista; totalRep += reparados; }
-    }
-  });
-  return totalRep>0 ? nuevo : estado;
-}
+// La reparación de IDs repetidos vive en src/services/sincronizacion.ts
 // Normaliza un código postal: quita todo lo que no sea número y toma los primeros 5 dígitos.
 // Así "75061-1234" (ZIP+4) → "75061", y " 765 01 " → "76501".
 function normalizeZip(value){ return String(value||"").replace(/\D/g,"").slice(0,5); }
@@ -8460,7 +8272,7 @@ function ServicioSection({ appts, setAppts, agente, notify, allData, init=null }
 
 
 // ─── CONFIGURACIÓN — cambiar claves de acceso ─────────────────
-function ConfigSection({ agenteActivo, onCerrarSesion, rolActivo, emailActivo, cuentasCustom, onSaveCuentas, allData, onLimpiarSinTelefono, onExtraerCP, cumpleMsgTpl, onSaveCumpleMsg }) {
+function ConfigSection({ agenteActivo, onCerrarSesion, rolActivo, emailActivo, cuentasCustom, onSaveCuentas, allData, onLimpiarSinTelefono, onExtraerCP, cumpleMsgTpl, onSaveCumpleMsg, limpiezaDuplicados=null }) {
   // Panel VIEJO de usuarios: solo en el sistema actual. En v2 se usa "Usuarios y permisos".
   const esDistribuidor = canDo("usuarios.manage") && !ACCESS_V2;
   const puedePlantillas = canDo("plantillas.edit");
@@ -8584,6 +8396,9 @@ function ConfigSection({ agenteActivo, onCerrarSesion, rolActivo, emailActivo, c
       {/* Claves locales, crear usuario y preguntas de seguridad: ELIMINADOS.
           El acceso es 100% Firebase: la clave se cambia con "¿Olvidaste tu clave?"
           en la pantalla de entrada, y los usuarios se gestionan arriba. */}
+
+      {/* Herramienta: duplicados por teléfono, con respaldo obligatorio */}
+      {canDo("datos.herramientas") && limpiezaDuplicados}
 
       {/* Herramienta: limpiar registros sin teléfono (solo admin/distribuidor) */}
       {canDo("datos.herramientas") && (()=>{
@@ -9434,7 +9249,8 @@ function AppRoot() {
               assignedCount={(uid)=>[...["agregados","referidos","prospectos","distribucion","reclutamiento"].flatMap(k=>Array.isArray(state[k])?state[k]:[]), ...Object.values(state?.cobranza?.clientesData||{})].filter(r=>r&&r.assignedTo===uid).length}
               notify={(m)=>notify("datos","👥 Usuarios",m,"Usuarios")} goToAsignaciones={()=>goTo("asignaciones")} />}
             {ACCESS_V2 && v2User && tab==="asignaciones" && canTab("asignaciones") && <AssignmentManager me={v2User} getDB={getDB} state={state} notify={(m)=>notify("datos","🧩 Distribución de datos",m,"Equipo")} />}
-            {tab==="config" && <ConfigSection agenteActivo={agenteActivo} onCerrarSesion={cerrarSesion} rolActivo={rolUsuario} emailActivo={email} cumpleMsgTpl={state.cumpleMsgTpl||""} onSaveCumpleMsg={(t)=>setState(s=>({...s,cumpleMsgTpl:t}))} cuentasCustom={state.cuentasCustom||[]} onSaveCuentas={(u)=>setState(s=>({...s,cuentasCustom:typeof u==="function"?u(s.cuentasCustom||[]):u}))} allData={allData} onLimpiarSinTelefono={()=>{
+            {tab==="config" && <ConfigSection limpiezaDuplicados={ACCESS_V2 ? null : <LimpiezaDuplicados state={state} setState={setState} listo={synced && !fbError}
+              leerNube={async()=>{ const db=await getDB(); const qs=await db.collection(FIRESTORE_COL).get({source:"server"}); const docs={}; qs.forEach(d=>{ docs[d.id]=d.data(); }); return docs; }} />} agenteActivo={agenteActivo} onCerrarSesion={cerrarSesion} rolActivo={rolUsuario} emailActivo={email} cumpleMsgTpl={state.cumpleMsgTpl||""} onSaveCumpleMsg={(t)=>setState(s=>({...s,cumpleMsgTpl:t}))} cuentasCustom={state.cuentasCustom||[]} onSaveCuentas={(u)=>setState(s=>({...s,cuentasCustom:typeof u==="function"?u(s.cuentasCustom||[]):u}))} allData={allData} onLimpiarSinTelefono={()=>{
               const sinTel=(arr)=>(arr||[]).filter(c=>!c.eliminado && soloDigitos(c.telefono).length<10).length;
               const totalSinTel=sinTel(state.agregados)+sinTel(state.prospectos)+sinTel(state.distribucion);
               if(totalSinTel===0){ alert("✅ No hay registros sin teléfono. Todo está limpio."); return; }
