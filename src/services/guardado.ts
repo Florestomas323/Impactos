@@ -5,10 +5,24 @@
 //    cambio o toca "Reintentar"; lo que llega de la nube nunca dispara un reintento.
 //  • Freno: demasiadas subidas automáticas seguidas (p. ej. otro aparato con la versión
 //    vieja abierta) también detienen el guardado automático.
+//  • De cada documento se recuerda una firma corta y se COMPARTEN sus registros con el
+//    estado de la app: no hay una segunda copia de la base en la memoria del teléfono.
 import { Asignacion, asignacionDesdeDocs, bytesDoc, conCache, jsonCanonico, parseIdDoc, partirEstado, TOPE_ENVIO } from "./fragmentos";
+import { firmaDoc } from "./huellas";
 
 export type Falla = { tipo: "tamano" | "permiso" | "otro" | "ciclo"; ids: string[]; error?: any };
-type Pendiente = { id: string; previo: string | undefined; json: string; bytes: number };
+// `registros`: solo en documentos cuyos registros son inmutables. En los demás (cobranza,
+// configuración) la firma ES el texto completo, para que un cambio en su sitio no lo altere.
+type Copia = { firma: string; largo: number; registros?: any };
+type Pendiente = { id: string; previo: Copia | undefined; copia: Copia; bytes: number };
+function copiar(id: string, payload: any): Copia {
+  if (!conCache(id)) { const json = jsonCanonico(payload); return { firma: json, largo: json.length }; }
+  const f = firmaDoc(payload);
+  return { firma: f.h, largo: f.largo, registros: payload };
+}
+const leer = (c: Copia) => (c.registros !== undefined ? c.registros : JSON.parse(c.firma));
+// Lo que se envía va aparte y sin `undefined` (Firestore no lo admite).
+const paraEnviar = (c: Copia) => JSON.parse(c.registros !== undefined ? JSON.stringify(c.registros) : c.firma);
 export const LOTE_BYTES = 3_000_000;          // por escritura agrupada (Firestore admite 10 MB por petición)
 export const MAX_AUTO = 8, VENTANA_AUTO = 120_000;
 
@@ -19,8 +33,8 @@ export function crearGuardado(op: {
   ahora?: () => number;
 }) {
   const ahora = op.ahora || (() => Date.now());
-  const visto: Record<string, string> = {};         // último contenido visto o enviado, por documento
-  const rechazado: Record<string, string> = {};     // contenido que ya falló: no se repite
+  const visto: Record<string, Copia> = {};          // último contenido visto o enviado, por documento
+  const rechazado: Record<string, string> = {};     // firma de lo que ya falló: no se repite
   let asignacion: Asignacion = {};
   let pausado = false;
   let autos: number[] = [];
@@ -28,16 +42,16 @@ export function crearGuardado(op: {
 
   async function enviar(lotes: Pendiente[][]) {
     for (let i = 0; i < lotes.length; i++) {
-      try { await op.escribir(lotes[i].map((p) => [p.id, JSON.parse(p.json)] as [string, any])); }
+      try { await op.escribir(lotes[i].map((p) => [p.id, paraEnviar(p.copia)] as [string, any])); }
       catch (error: any) {
         pausado = true;
         // Este lote y los que faltaban quedan sin guardar.
         const fallidos = lotes.slice(i).flat();
         fallidos.forEach((p) => {
-          if (visto[p.id] !== p.json) return;
+          if (visto[p.id] !== p.copia) return;
           if (p.previo === undefined) delete visto[p.id]; else visto[p.id] = p.previo;
         });
-        lotes[i].forEach((p) => { rechazado[p.id] = p.json; });
+        lotes[i].forEach((p) => { rechazado[p.id] = p.copia.firma; });
         const msg = String(error?.message || "").toLowerCase(), code = String(error?.code || "");
         const tipo = code === "permission-denied" ? "permiso" : /exceed|size|bytes|too large/.test(msg) ? "tamano" : "otro";
         op.alFallar({ tipo, ids: lotes[i].map((p) => p.id), error });
@@ -53,16 +67,18 @@ export function crearGuardado(op: {
     recibir(docs: Record<string, any>): Record<string, any> | null {
       const secs = new Set<string>(); const sueltos = new Set<string>();
       Object.keys(docs).forEach((id) => {
-        const json = jsonCanonico(docs[id]);
-        if (json === visto[id]) return;
-        visto[id] = json;
+        const copia = copiar(id, docs[id]);
+        if (copia.firma === visto[id]?.firma) return;
+        // Los objetos que arma Firestore ocupan varias veces más que los de JSON.parse.
+        if (copia.registros !== undefined) copia.registros = JSON.parse(JSON.stringify(copia.registros));
+        visto[id] = copia;
         const p = parseIdDoc(id); if (p) secs.add(p.sec); else sueltos.add(id);
       });
       if (!secs.size && !sueltos.size) return null;
       const mapa: Record<string, any> = {};
       Object.keys(visto).forEach((id) => {
         const p = parseIdDoc(id);
-        if (p ? secs.has(p.sec) : sueltos.has(id)) mapa[id] = JSON.parse(visto[id]);
+        if (p ? secs.has(p.sec) : sueltos.has(id)) mapa[id] = leer(visto[id]);
       });
       asignacion = { ...asignacion, ...asignacionDesdeDocs(mapa) };
       return mapa;
@@ -76,11 +92,11 @@ export function crearGuardado(op: {
       asignacion = r.asignacion;
       const pend: Pendiente[] = []; const grandes: string[] = [];
       Object.keys(r.docs).forEach((id) => {
-        const json = jsonCanonico(r.docs[id], conCache(id));
-        if (json === visto[id] || json === rechazado[id]) return;
+        const copia = copiar(id, r.docs[id]);
+        if (copia.firma === visto[id]?.firma || copia.firma === rechazado[id]) return;
         const bytes = bytesDoc(r.docs[id], conCache(id));
-        if (bytes > TOPE_ENVIO) { rechazado[id] = json; grandes.push(id); return; }
-        pend.push({ id, previo: visto[id], json, bytes });
+        if (bytes > TOPE_ENVIO) { rechazado[id] = copia.firma; grandes.push(id); return; }
+        pend.push({ id, previo: visto[id], copia, bytes });
       });
       if (grandes.length) op.alFallar({ tipo: "tamano", ids: grandes });
       if (!pend.length) return 0;
@@ -92,11 +108,11 @@ export function crearGuardado(op: {
       }
       // Primero los documentos que crecen: si algo se corta, un registro que cambia de
       // fragmento queda repetido (se une al leer), nunca ausente.
-      const crece = (p: Pendiente) => p.json.length - (p.previo?.length || 0);
+      const crece = (p: Pendiente) => p.copia.largo - (p.previo?.largo || 0);
       pend.sort((a, b) => crece(b) - crece(a));
       const lotes: Pendiente[][] = []; let peso = Infinity;
       pend.forEach((p) => {
-        visto[p.id] = p.json;
+        visto[p.id] = p.copia;
         if (peso + p.bytes > LOTE_BYTES) { lotes.push([]); peso = 0; }
         lotes[lotes.length - 1].push(p); peso += p.bytes;
       });

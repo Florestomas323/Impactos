@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo, useDeferredValue } from "react";
 import { Ico, Msg, sinEmoji } from "./iconos";
 import * as LU from "lucide-react";
 import { RP, SERIF, SANS } from "./theme";
@@ -40,6 +40,8 @@ import { CUENTA_ROOT, CUENTA_ROOT_DATOS, SEMILLA_CUENTAS, CUENTAS_DINAMICAS, set
 import { DOC_MISC, partirEstado, parseIdDoc, unirDocs } from "./services/fragmentos";
 import { mergeBase, repararIdsEstado } from "./services/sincronizacion";
 import { crearGuardado } from "./services/guardado";
+import { crearCacheLocal } from "./services/cacheLocal";
+import { ListaPorPartes, MasFilas, usePorPartes } from "./components/ListaPorPartes";
 import { LimpiezaDuplicados } from "./components/database/LimpiezaDuplicados";
 import { genId } from "./utils/ids";
 import { CobranzaSection } from "./modules/collections/CobranzaSection";
@@ -649,6 +651,14 @@ function useSharedState(authReady) {
     setFbError("📡 Reintentando conexión…");
     setConnTick(t=>t+1);
   },[]);
+  const cacheRef = useRef(null);
+  if(!cacheRef.current) cacheRef.current = crearCacheLocal(e=>{ idbCache.set("estado", e); });
+  useEffect(()=>{
+    const ya = ()=> cacheRef.current.ya();
+    const oculto = ()=>{ if(document.visibilityState==="hidden") ya(); };
+    window.addEventListener("pagehide", ya); document.addEventListener("visibilitychange", oculto);
+    return ()=>{ window.removeEventListener("pagehide", ya); document.removeEventListener("visibilitychange", oculto); };
+  },[]);
   const primerSnapRef = useRef(false); // espejo síncrono de primerSnap para el overlay del caché
   // Overlay del caché grande: si IndexedDB tiene una copia y aún no llegó nada
   // de Firebase, se muestra al instante (elimina el "abre con menos datos").
@@ -737,14 +747,14 @@ function useSharedState(authReady) {
             //    notificaciones unen leidoPor (marcar leída nunca se revierte).
             if(Object.prototype.hasOwnProperty.call(parcial, "callLog")) parcial.callLog = mergeCallLog(s.callLog, parcial.callLog);
             ["agregados","referidos","prospectos","distribucion","reclutamiento"].forEach(sec=>{
-              if(Object.prototype.hasOwnProperty.call(parcial, sec)) parcial[sec] = mergeBase(s[sec], parcial[sec]);
+              if(Object.prototype.hasOwnProperty.call(parcial, sec)) parcial[sec] = mergeBase(s[sec], parcial[sec], sec!=="reclutamiento");
             });
             if(Object.prototype.hasOwnProperty.call(parcial, "cobranza")) parcial.cobranza = mergeCobranza(s.cobranza, parcial.cobranza);
             if(Object.prototype.hasOwnProperty.call(parcial, "notificaciones")) parcial.notificaciones = mergeNotifs(s.notificaciones, parcial.notificaciones);
             if(Object.prototype.hasOwnProperty.call(parcial, "cumpleNotifs")) parcial.cumpleNotifs = { ...(parcial.cumpleNotifs||{}), ...(s.cumpleNotifs||{}) };
             // IDs vacíos o repetidos: resultado determinista (ver sincronizacion.ts).
             const fusionado = repararIdsEstado({ ...s, ...parcial });
-            idbCache.set("estado", fusionado);
+            cacheRef.current.programar(fusionado);
             try { localStorage.removeItem("crm_fb_v1"); } catch {} // el caché viejo (congelado por cuota) se retira
             return fusionado;
           });
@@ -784,7 +794,7 @@ function useSharedState(authReady) {
     if(!primerSnap) return;
     const porUsuario = revUsuario.current !== revGuardada.current;
     revGuardada.current = revUsuario.current;
-    if(guardadoRef.current.guardar(state, porUsuario)) idbCache.set("estado", state);
+    if(guardadoRef.current.guardar(state, porUsuario)) cacheRef.current.programar(state);
   },[state, synced, primerSnap, connTick]); // connTick: al reconectar se re-empujan los pendientes
 
   return [state, setStateUsuario, synced, fbError, reintentarAhora, hydrated];
@@ -3287,7 +3297,7 @@ function DBSection({ data, setData, type, title, onCallLog, role, allData, agent
   const [calLoading,setCalLoading]=useState(false);const [calMsg,setCalMsg]=useState("");
   const [dupMsg,setDupMsg]=useState("");
   const norm=(t)=>(t||"").toString().trim().toLowerCase();
-  const cities=[...new Set(data.map(c=>(c.ciudad||"").trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"es"));
+  const cities=useMemo(()=>[...new Set(data.map(c=>(c.ciudad||"").trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"es")),[data]);
   // Estado del filtro de código postal (exacto con 5 dígitos)
   const zipQuery = normalizeZip(filterCP);
   const zipIncompleto = zipQuery.length>0 && zipQuery.length<5;
@@ -3302,19 +3312,24 @@ function DBSection({ data, setData, type, title, onCallLog, role, allData, agent
     }
     return c?.id!==undefined && c?.id!==null && c?.id!=="";
   };
-  const _baseDB = data.filter(c=> showPapelera ? c.eliminado : !c.eliminado);
-  const filtered=data.filter(c=>{
+  // Lo escrito se aplica a TODA la lista, sin trabar el teclado (useDeferredValue) y sin repetir el
+  // recorrido cuando nada cambió.
+  const qSearch=useDeferredValue(search), qCity=useDeferredValue(filterCity), qCP=useDeferredValue(filterCP);
+  const filtered=useMemo(()=>data.filter(c=>{
     if(showPapelera) return c.eliminado;          // en papelera solo mostramos eliminados
     if(c.eliminado) return false;                 // ocultar eliminados de la vista normal
     if(!_tieneIdValidoDB(c)) return false;        // C) descartar registros sin id válido
     // Búsqueda global unificada (nombre/teléfono/ciudad/estado/CP/dirección, sin acentos)
-    return v2 ? coincideBusquedaV2(c, {search, filterStatus, filterCity, filterCP}) : coincideBusqueda(c, {search, filterStatus, filterCity, filterCP});
-  });
+    const filtros={search:qSearch, filterStatus, filterCity:qCity, filterCP:qCP};
+    return v2 ? coincideBusquedaV2(c, filtros) : coincideBusqueda(c, filtros);
+  }),[data, showPapelera, qSearch, filterStatus, qCity, qCP, !!v2]);
   // v2: paginación en memoria (30 + "Ver más"); filtros y búsqueda se aplican ANTES; se reinicia al cambiar filtros.
   const [visiblesV2,setVisiblesV2]=useState(30);
   useEffect(()=>{ setVisiblesV2(v2?.pagina||30); },[search, filterStatus, filterCity, filterCP, showPapelera, type, v2?.pagina]);
   const pagV2 = v2 ? paginarDB(filtered, visiblesV2) : null;
-  const listaRender = v2 ? pagV2.items : filtered;
+  // Sin v2: 100 en 100 al bajar (30 en Referidos, donde cada anfitrión trae varias tarjetas).
+  const partes = usePorPartes(filtered.length, JSON.stringify([qSearch, filterStatus, qCity, qCP, showPapelera, type]), type==="referido"?30:100);
+  const listaRender = v2 ? pagV2.items : filtered.slice(0, partes.visibles);
   const [dupV2,setDupV2]=useState(null);   // v2: {d, dups} → aviso de posible duplicado (Volver / Guardar de todos modos)
   // v2: dice qué pasó con Distribución tras una venta (creado / vinculado y por qué). Nunca silencioso.
   const avisarVentaV2=(info, nombre)=>{
@@ -3673,6 +3688,7 @@ function DBSection({ data, setData, type, title, onCallLog, role, allData, agent
           <ClientRow key={v2?`db-${type}-${String(c.id)}`:`db-${idx}-${type}-${String(c.id)}`} acciones={v2?accionesRegistroV2(v2.actor, c, type):null} c={c} type={type} role={role} infoCobranza={cobranzaClientes ? cobranzaClientes[String(c.id)] : null} onStatusChange={(id,st)=>setData(p=>p.map(x=>x.id===id?{...x,estado:st}:x))} onEdit={c=>{setEditItem(c);setShowForm(true);}} onSchedule={c=>openSchedule(c)} onDelete={id=>setData(p=>p.map(x=>x.id===id?{...x,eliminado:true}:x))} onRestore={id=>setData(p=>p.map(x=>x.id===id?{...x,eliminado:false}:x))} onHardDelete={id=>setData(p=>p.filter(x=>x.id!==id))} inPapelera={showPapelera} onCall={onCallLog} onApptResult={handleApptResult} onSaveCallToHistorial={(id,entry)=>setData(p=>addHistorialEntry(p,id,v2?{...entry, uid:v2.autor.uid, nombre:v2.autor.nombre}:entry))} onSaveNota={(id,texto)=>setData(p=>p.map(x=>x.id===id?agregarNota(x,texto,agente):x))} onToggleRoute={showRoute?toggleRoute:null} isInRoute={routeSel.includes(c.id)} agente={agente} onDeleteHistorial={(cid,ekey)=>setData(p=>deleteHistorialEntry(p,cid,ekey))} />
         );})}
       </div>
+      {!v2 && <MasFilas partes={partes} />}
       {v2 && pagV2 && <VerMasDB pag={pagV2} onMas={()=>setVisiblesV2(n=>n+(v2.pagina||30))} />}
       {showForm && <Modal title={`${editItem?"Editar":"Nuevo"} — ${title}`} onClose={()=>{setShowForm(false);setEditItem(null);setDupV2(null);}}>{(()=>{
         const form=<ClientForm initial={editItem} type={type} onSave={saveNew} onClose={()=>{setShowForm(false);setEditItem(null);}} />;
@@ -5142,25 +5158,37 @@ function CallControl({ data, setData, onCallLog, role, agente, notify, setAppts,
   const [scheduleClient,setScheduleClient]=useState(null);const [forceTipo,setForceTipo]=useState(null);const [calLoading,setCalLoading]=useState(false);const [calMsg,setCalMsg]=useState("");
   const [filterCity,setFilterCity]=useState("");const [filterCP,setFilterCP]=useState("");const [search,setSearch]=useState("");const [filterBase,setFilterBase]=useState(init?.filterBase||"todas");
 
-  const referidosLlamables = flattenReferidos(data.referidos)
-    .filter(c=>(c.nombre&&c.nombre!=="(Referido sin nombre)")||c.telefono)  // solo referidos con datos reales
-    .filter(c=>["sin_estado","naranja","amarillo","azul","morado","buzon","verde","numero_equivocado"].includes(c.estado||"sin_estado"));
-  const pendientesAll=[
-    ...data.prospectos.filter(c=>!c.eliminado && ["sin_estado","naranja","amarillo","azul","morado","buzon","numero_equivocado"].includes(c.estado)).map(c=>({...c,_tipo:"prospectos"})),
-    ...data.agregados.filter(c=>!c.eliminado && ["sin_estado","naranja","buzon","verde","numero_equivocado"].includes(c.estado)).map(c=>({...c,_tipo:"agregados"})),
-    ...data.distribucion.filter(c=>!c.eliminado && ["sin_estado","naranja","buzon","verde","numero_equivocado"].includes(c.estado)).map(c=>({...c,_tipo:"distribucion"})),
-    ...referidosLlamables,
-  ];
+  // Las listas guardan los registros ORIGINALES (no copias) y su sección se anota aparte: con miles de
+  // clientes, copiarlos en cada toque agotaba la memoria del teléfono. conTipo() arma la tarjeta al dibujarla.
+  const { pendientesAll, activos, cities, tipos } = useMemo(()=>{
+    const tipos=new Map();
+    const de=(sec, estados)=>(data[sec]||[]).filter(c=>c && !c.eliminado && (!estados || estados.includes(c.estado)));
+    ["agregados","prospectos","distribucion"].forEach(sec=>(data[sec]||[]).forEach(c=>tipos.set(c,sec)));
+    const referidosLlamables = flattenReferidos(data.referidos)
+      .filter(c=>(c.nombre&&c.nombre!=="(Referido sin nombre)")||c.telefono)  // solo referidos con datos reales
+      .filter(c=>["sin_estado","naranja","amarillo","azul","morado","buzon","verde","numero_equivocado"].includes(c.estado||"sin_estado"));
+    const activos=[...de("agregados"), ...de("prospectos"), ...de("distribucion"), ...referidosLlamables];
+    const pendientesAll=[
+      ...de("prospectos",["sin_estado","naranja","amarillo","azul","morado","buzon","numero_equivocado"]),
+      ...de("agregados",["sin_estado","naranja","buzon","verde","numero_equivocado"]),
+      ...de("distribucion",["sin_estado","naranja","buzon","verde","numero_equivocado"]),
+      ...referidosLlamables,
+    ];
+    // Ciudades disponibles (de TODOS los clientes activos, no solo pendientes)
+    const cities=[...new Set(activos.filter(c=>tipos.has(c)).map(c=>(c.ciudad||"").trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"es"));
+    return { pendientesAll, activos, cities, tipos };
+  },[data.agregados, data.prospectos, data.distribucion, data.referidos]);
+  const tipoDe=(c)=>tipos.get(c)||c._tipo;
+  const conTipo=(c)=>({...c,_tipo:tipoDe(c)});
+  const qSearch=useDeferredValue(search), qCity=useDeferredValue(filterCity), qCP=useDeferredValue(filterCP);
   const norm=(t)=>(t||"").toString().trim().toLowerCase();
   // ── FILTRO ÚNICO de ciudad + CP, reutilizado por TODAS las vistas (pendientes, estados, prioridad, zonas) ──
   // Ciudad: parcial sin acentos. CP: EXACTO con 5 dígitos (menos de 5 no filtra).
-  const coincideFiltro=(c)=>coincideBusqueda(c, {search, filterCity, filterCP});
+  const coincideFiltro=(c)=>coincideBusqueda(c, {search:qSearch, filterCity:qCity, filterCP:qCP});
   const zipQuery = normalizeZip(filterCP);
   const zipIncompleto = zipQuery.length>0 && zipQuery.length<5; // 1-4 dígitos → avisar
   const cpFiltraActivo = zipQuery.length===5;                    // 5 dígitos → sí filtra
   const hayFiltro = !!(filterCity || cpFiltraActivo);            // CP solo cuenta como filtro con 5 díg
-  // Ciudades disponibles (de TODOS los clientes activos, no solo pendientes)
-  const cities=[...new Set([...data.agregados,...data.prospectos,...data.distribucion].filter(c=>!c.eliminado).map(c=>(c.ciudad||"").trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"es"));
   // Pendientes filtrados + ORDENADOS por última vez llamado (rotación sin repetir)
   // displayedClients = ÚNICA fuente de verdad para pendientes:
   // 1) filtra por estado (pendientesAll), 2) filtra por ciudad/CP (coincideFiltro),
@@ -5168,7 +5196,7 @@ function CallControl({ data, setData, onCallLog, role, agente, notify, setAppts,
   const tieneIdValido=(c)=>{
     if(!c) return false;
     // C) Referidos: id debe tener formato "anfitrionId::indice" con anfitrionId no vacío
-    if(c._tipo==="referidos"){
+    if(tipoDe(c)==="referidos"){
       if(typeof c.id!=="string") return false;
       const partes=c.id.split("::");
       const anfId=partes[0];
@@ -5178,8 +5206,9 @@ function CallControl({ data, setData, onCallLog, role, agente, notify, setAppts,
     // Clientes normales: el id debe existir
     return c?.id!==undefined && c?.id!==null && c?.id!=="";
   };
-  const coincideBase=(c)=>filterBase==="todas" || c._tipo===filterBase;
-  const pendientes=pendientesAll
+  const coincideBase=(c)=>filterBase==="todas" || tipoDe(c)===filterBase;
+  const filtrosListas=[qSearch, qCity, qCP, filterBase];
+  const pendientes=useMemo(()=>pendientesAll
     .filter(coincideFiltro)
     .filter(coincideBase)
     .filter(tieneIdValido)
@@ -5196,25 +5225,21 @@ function CallControl({ data, setData, onCallLog, role, agente, notify, setAppts,
       if(!ta) return -1;              // sin llamar va antes que llamado
       if(!tb) return 1;
       return ta.localeCompare(tb);    // ambos llamados: más antiguo primero, recién llamado al final
-    });
+    }),[pendientesAll, ...filtrosListas]);
 
   // ── TODOS los clientes (activos) con su tipo, para agrupar por estado — TAMBIÉN se filtra por ciudad/CP ──
   // Filtra por ciudad/CP Y descarta registros sin id válido (requisito 7).
-  const todosClientes=[
-    ...data.agregados.filter(c=>!c.eliminado).map(c=>({...c,_tipo:"agregados"})),
-    ...data.prospectos.filter(c=>!c.eliminado).map(c=>({...c,_tipo:"prospectos"})),
-    ...data.distribucion.filter(c=>!c.eliminado).map(c=>({...c,_tipo:"distribucion"})),
-    ...referidosLlamables,
-  ].filter(coincideFiltro).filter(coincideBase).filter(tieneIdValido);
+  const todosClientes=useMemo(()=>activos.filter(coincideFiltro).filter(coincideBase).filter(tieneIdValido),[activos, ...filtrosListas]);
   // Orden de las secciones por estado (usa los estados REALES de la app)
   const ORDEN_ESTADOS=["verde","azul","amarillo","morado","naranja","buzon","rojo","magenta","numero_equivocado","sin_estado"];
   // Un cliente solo va a UNA sección (la de su estado actual)
-  const clientesPorEstado={};
-  ORDEN_ESTADOS.forEach(e=>clientesPorEstado[e]=[]);
-  todosClientes.forEach(c=>{
-    const e=clientesPorEstado[c.estado]!==undefined?c.estado:"sin_estado";
-    clientesPorEstado[e].push(c);
-  });
+  const clientesPorEstado=useMemo(()=>{
+    const m={};
+    ORDEN_ESTADOS.forEach(e=>m[e]=[]);
+    todosClientes.forEach(c=>{ m[m[c.estado]!==undefined?c.estado:"sin_estado"].push(c); });
+    return m;
+  },[todosClientes]);
+  const nZonas=useMemo(()=>new Set(todosClientes.filter(c=>c.ciudad).map(c=>normTexto(limpiaCiudad(c.ciudad)))).size,[todosClientes]);
 
   // ── 🔥 PRIORIDAD HOY + ⚠️ SEGUIMIENTOS VENCIDOS ──
   const hoyISO=hoyLocal();
@@ -5236,13 +5261,13 @@ function CallControl({ data, setData, onCallLog, role, agente, notify, setAppts,
     // Un recordatorio vencido solo vive 2 días en prioridad; después sale solo.
     // v2: un seguimiento vencido NO desaparece por antigüedad (solo al completarlo/reprogramarlo).
     const dv = ACCESS_V2 ? Math.max(0, dvReal) : (dvReal>0 && dvReal<=2 ? dvReal : 0);
-    if(dv>0){ motivos.push(`Vencido hace ${dv} día${dv!==1?"s":""}`); vencidos.push({...c,_diasVencido:dv}); }
+    if(dv>0){ motivos.push(`Vencido hace ${dv} día${dv!==1?"s":""}`); vencidos.push({...conTipo(c),_diasVencido:dv}); }
     if(motivos.length>0 && !(motivos.length===1 && dv>0)){
       // Va a Prioridad Hoy si tiene algo de HOY (no solo vencido)
-      prioridadHoy.push({...c,_motivos:motivos,_diasVencido:dv});
+      prioridadHoy.push({...conTipo(c),_motivos:motivos,_diasVencido:dv});
     } else if(dv>0){
       // Solo vencido → también entra a prioridad pero marcado distinto
-      prioridadHoy.push({...c,_motivos:motivos,_diasVencido:dv});
+      prioridadHoy.push({...conTipo(c),_motivos:motivos,_diasVencido:dv});
     }
   });
   vencidos.sort((a,b)=>b._diasVencido-a._diasVencido);
@@ -5455,8 +5480,8 @@ function CallControl({ data, setData, onCallLog, role, agente, notify, setAppts,
     // Más recientes primero
     return out.sort((a,b)=>(b.fecha||"").localeCompare(a.fecha||""));
   };
-  const llamadasHoy=recolectarLlamadas(true);
-  const llamadasTotal=recolectarLlamadas(false);
+  const llamadasTotal=useMemo(()=>recolectarLlamadas(false),[data.agregados, data.prospectos, data.distribucion, data.referidos]);
+  const llamadasHoy=useMemo(()=>llamadasTotal.filter(l=>diaLocal(l.fecha)===hoyStr),[llamadasTotal, hoyStr]);
 
   const LlamadaItem=({l})=>{
     const est=STATUS_COLORS[l.estado];
@@ -5496,7 +5521,7 @@ function CallControl({ data, setData, onCallLog, role, agente, notify, setAppts,
           {id:"prioridad",ico:"🔥", label:"Prioridad",n:prioridadHoy.length},
           {id:"pendientes",ico:"⏳", label:"Pendientes",n:pendientesAll.length},
           {id:"estados",ico:"🗂", label:"Estados",n:todosClientes.length},
-          {id:"zonas",ico:"📍", label:"Zonas",n:Object.keys(todosClientes.reduce((a,c)=>{if(c.ciudad)a[normTexto(limpiaCiudad(c.ciudad))]=1;return a;},{})).length},
+          {id:"zonas",ico:"📍", label:"Zonas",n:nZonas},
           {id:"hoy",ico:"✅", label:"Hoy",n:llamadasHoy.length},
           {id:"total",ico:"📊", label:"Total",n:llamadasTotal.length},
         ].map(t=>(
@@ -5554,15 +5579,15 @@ function CallControl({ data, setData, onCallLog, role, agente, notify, setAppts,
                 <span className="text-sm font-black text-red-700"><Ico e="⚠" className="mr-1.5" />Seguimientos vencidos</span>
                 <span className="text-xs font-black text-white bg-red-500 px-2 py-0.5 rounded-full">{vencidos.length}</span>
               </div>
-              <div className="p-2 space-y-2 bg-[#fff8f8]">
-                {vencidos.map((c,_i)=>(
+              <div className="p-2 bg-[#fff8f8]">
+                <ListaPorPartes className="space-y-2" items={vencidos} reinicio={JSON.stringify(filtrosListas)} fila={(c,_i)=>(
                   <div key={`venc-${_i}-${c._tipo}-${String(c.id)}`} className="relative">
                     <div className="absolute -top-1 -right-1 z-10 text-[9px] font-black text-white bg-red-500 px-1.5 py-0.5 rounded-full shadow"><Ico e="🔴" className="mr-1.5" />{c._diasVencido}d</div>
                     <ClientRow c={c} type={c._tipo==="referidos"?"referido-llamada":c._tipo} role={role}
                       onStatusChange={(id,status)=>updateStatus(id,c._tipo,status)} onEdit={cc=>editarCliente(cc,c._tipo)} onSchedule={cc=>openSchedule(cc)} onDelete={id=>eliminarCliente(id,c._tipo)}
                       onCall={onCallLog} onApptResult={handleApptResult} onSaveCallToHistorial={(id,entry)=>saveHistorial(id,c._tipo,entry)} onSaveNota={(id,texto)=>saveNota(id,c._tipo,texto)} agente={agente} onDeleteHistorial={(cid,ekey)=>deleteHist(cid,c._tipo,ekey)} />
                   </div>
-                ))}
+                )} />
               </div>
             </div>
           )}
@@ -5585,8 +5610,8 @@ function CallControl({ data, setData, onCallLog, role, agente, notify, setAppts,
                   <span className="text-sm font-black text-emerald-700"><Ico e="🔥" className="mr-1.5" />Para hoy</span>
                   <span className="text-xs font-black text-white bg-emerald-500 px-2 py-0.5 rounded-full">{soloHoy.length}</span>
                 </div>
-                <div className="p-2 space-y-2 bg-[#f8fdf9]">
-                  {soloHoy.map((c,_i)=>(
+                <div className="p-2 bg-[#f8fdf9]">
+                  <ListaPorPartes className="space-y-2" items={soloHoy} reinicio={JSON.stringify(filtrosListas)} fila={(c,_i)=>(
                     <div key={`hoy-${_i}-${c._tipo}-${String(c.id)}`}>
                       <div className="flex flex-wrap gap-1 mb-1">
                         {c._motivos.map((m,i)=>(
@@ -5597,7 +5622,7 @@ function CallControl({ data, setData, onCallLog, role, agente, notify, setAppts,
                         onStatusChange={(id,status)=>updateStatus(id,c._tipo,status)} onEdit={cc=>editarCliente(cc,c._tipo)} onSchedule={cc=>openSchedule(cc)} onDelete={id=>eliminarCliente(id,c._tipo)}
                         onCall={onCallLog} onApptResult={handleApptResult} onSaveCallToHistorial={(id,entry)=>saveHistorial(id,c._tipo,entry)} onSaveNota={(id,texto)=>saveNota(id,c._tipo,texto)} agente={agente} onDeleteHistorial={(cid,ekey)=>deleteHist(cid,c._tipo,ekey)} />
                     </div>
-                  ))}
+                  )} />
                 </div>
               </div>
             );
@@ -5625,8 +5650,8 @@ function CallControl({ data, setData, onCallLog, role, agente, notify, setAppts,
                   <span className={`transition-transform duration-200 ${abierto?"rotate-180":""}`}>▾</span>
                 </button>
                 {abierto && (
-                  <div className="p-2 space-y-2 bg-[#f9fafb]">
-                    {lista.map((c,_i)=>(
+                  <div className="p-2 bg-[#f9fafb]">
+                    <ListaPorPartes className="space-y-2" items={lista} reinicio={JSON.stringify(filtrosListas)} fila={(c0,_i)=>{ const c=conTipo(c0); return (
                       <ClientRow key={`est-${e}-${_i}-${c._tipo}-${String(c.id)}`} c={c} type={c._tipo==="referidos"?"referido-llamada":c._tipo} role={role}
                         onStatusChange={(id,status)=>updateStatus(id,c._tipo,status)}
                         onEdit={cc=>editarCliente(cc,c._tipo)} onSchedule={cc=>openSchedule(cc)} onDelete={id=>eliminarCliente(id,c._tipo)}
@@ -5634,7 +5659,7 @@ function CallControl({ data, setData, onCallLog, role, agente, notify, setAppts,
                         onSaveCallToHistorial={(id,entry)=>saveHistorial(id,c._tipo,entry)}
                         onSaveNota={(id,texto)=>saveNota(id,c._tipo,texto)}
                         agente={agente} onDeleteHistorial={(cid,ekey)=>deleteHist(cid,c._tipo,ekey)} />
-                    ))}
+                    );}} />
                   </div>
                 )}
               </div>
@@ -5697,7 +5722,7 @@ function CallControl({ data, setData, onCallLog, role, agente, notify, setAppts,
                   {abierta && (
                     <div className="p-2 bg-white">
                       <div className="space-y-3 mb-2">
-                        {lista.slice(0, zonaVer[zona]||15).map((c,_i)=>(
+                        {lista.slice(0, zonaVer[zona]||15).map(conTipo).map((c,_i)=>(
                           <ClientRow key={`zona-${zona}-${_i}-${c._tipo}-${String(c.id)}`} c={c} type={c._tipo==="referidos"?"referido-llamada":c._tipo} role={role}
                             onStatusChange={(id,status)=>updateStatus(id,c._tipo,status)} onEdit={cc=>editarCliente(cc,c._tipo)} onSchedule={c=>openSchedule(c)}
                             onDelete={id=>eliminarCliente(id,c._tipo)} onCall={onCallLog} onApptResult={handleApptResult}
@@ -5737,7 +5762,7 @@ function CallControl({ data, setData, onCallLog, role, agente, notify, setAppts,
 
           {pendientes.length===0
             ? <div className="text-center py-14 text-slate-400"><div className="mb-3 flex justify-center"><Ico e={pendientesAll.length===0?"✅":"🔍"} size={40} strokeWidth={1.25} className="opacity-40" /></div><div className="text-sm font-bold">{pendientesAll.length===0?"¡No hay llamadas pendientes!":"Ningún pendiente con ese filtro"}</div></div>
-            : <div className="space-y-3">{pendientes.map((c,_i)=>(<ClientRow key={`pend-${_i}-${c._tipo}-${String(c.id)}`} c={c} type={c._tipo==="referidos"?"referido-llamada":c._tipo} role={role} onStatusChange={(id,status)=>updateStatus(id,c._tipo,status)} onEdit={cc=>editarCliente(cc,c._tipo)} onSchedule={c=>openSchedule(c)} onDelete={id=>eliminarCliente(id,c._tipo)} onCall={onCallLog} onApptResult={handleApptResult} onSaveCallToHistorial={(id,entry)=>saveHistorial(id,c._tipo,entry)} onSaveNota={(id,texto)=>saveNota(id,c._tipo,texto)} agente={agente} onDeleteHistorial={(cid,ekey)=>deleteHist(cid,c._tipo,ekey)} onMarcarLlamado={(id)=>marcarLlamado(id,c._tipo)} />))}</div>}
+            : <ListaPorPartes items={pendientes} reinicio={JSON.stringify(filtrosListas)} fila={(c0,_i)=>{ const c=conTipo(c0); return (<ClientRow key={`pend-${_i}-${c._tipo}-${String(c.id)}`} c={c} type={c._tipo==="referidos"?"referido-llamada":c._tipo} role={role} onStatusChange={(id,status)=>updateStatus(id,c._tipo,status)} onEdit={cc=>editarCliente(cc,c._tipo)} onSchedule={c=>openSchedule(c)} onDelete={id=>eliminarCliente(id,c._tipo)} onCall={onCallLog} onApptResult={handleApptResult} onSaveCallToHistorial={(id,entry)=>saveHistorial(id,c._tipo,entry)} onSaveNota={(id,texto)=>saveNota(id,c._tipo,texto)} agente={agente} onDeleteHistorial={(cid,ekey)=>deleteHist(cid,c._tipo,ekey)} onMarcarLlamado={(id)=>marcarLlamado(id,c._tipo)} />);}} />}
         </>
       )}
 
@@ -5749,7 +5774,7 @@ function CallControl({ data, setData, onCallLog, role, agente, notify, setAppts,
           </div>
           {llamadasHoy.length===0
             ? <div className="text-center py-10 text-slate-400"><div className="mb-2 flex justify-center"><Ico e="☎" size={36} strokeWidth={1.25} className="opacity-40" /></div><div className="text-sm font-bold">Aún no hay llamadas registradas hoy</div><div className="text-xs mt-1">Registra llamadas desde "Pendientes" con el botón 📞 Resultado</div></div>
-            : <div className="space-y-2">{llamadasHoy.map((l,i)=><LlamadaItem key={i} l={l} />)}</div>}
+            : <ListaPorPartes className="space-y-2" items={llamadasHoy} fila={(l,i)=><LlamadaItem key={i} l={l} />} />}
         </>
       )}
 
@@ -5761,7 +5786,7 @@ function CallControl({ data, setData, onCallLog, role, agente, notify, setAppts,
           </div>
           {llamadasTotal.length===0
             ? <div className="text-center py-10 text-slate-400"><div className="mb-2 flex justify-center"><Ico e="☎" size={36} strokeWidth={1.25} className="opacity-40" /></div><div className="text-sm font-bold">Aún no hay llamadas registradas</div></div>
-            : <div className="space-y-2">{llamadasTotal.map((l,i)=><LlamadaItem key={i} l={l} />)}</div>}
+            : <ListaPorPartes className="space-y-2" items={llamadasTotal} fila={(l,i)=><LlamadaItem key={i} l={l} />} />}
         </>
       )}
 
@@ -7734,7 +7759,7 @@ const ESTADO_RUTA={
 // autorV2 (solo v2, telemarketing): la ruta es personal y se firma por uid; sin selector de agente.
 function RutasSection({ rutas, setRutas, allData, agentes, agente, notify, autorV2=null }) {
   const [showCrear,setShowCrear]=useState(false);
-  const candidatos = recolectarParaRutas(allData);
+  const candidatos = useMemo(()=>recolectarParaRutas(allData),[allData]);
 
   const guardarRuta=(ruta)=>{
     let nueva={...ruta, id:genId(), creado:new Date().toISOString(), estadoRuta:"pendiente"};
@@ -7890,8 +7915,8 @@ function RutaCrear({ candidatos, agentes, agente, onSave, onClose, sinAgente=fal
         {modo==="manual" && (
           <div>
             <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">Selecciona clientes ({seleccion.length})</div>
-            <div className="max-h-56 overflow-y-auto space-y-1 bg-[#f4f6f9] rounded-xl p-2">
-              {candidatos.map(c=>(
+            <div className="max-h-56 overflow-y-auto bg-[#f4f6f9] rounded-xl p-2">
+              <ListaPorPartes className="space-y-1" items={candidatos} fila={c=>(
                 <button key={c.id} type="button" onClick={()=>toggle(c.id)} className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs transition ${seleccion.includes(c.id)?"bg-[#5b21b6] text-white":"bg-white text-slate-700 border border-[#e8edf3]"}`}>
                   <span className="shrink-0">{seleccion.includes(c.id)?"☑️":"⬜"}</span>
                   <div className="flex-1 min-w-0">
@@ -7899,7 +7924,7 @@ function RutaCrear({ candidatos, agentes, agente, onSave, onClose, sinAgente=fal
                     <div className={`text-[10px] truncate ${seleccion.includes(c.id)?"text-white/70":"text-slate-400"}`}>{[c.ciudad,c.cp].filter(Boolean).join(" · ")||"sin zona"}{dirSuficiente(c)?"":" ⚠️"}</div>
                   </div>
                 </button>
-              ))}
+              )} />
             </div>
           </div>
         )}
@@ -9016,7 +9041,7 @@ function AppRoot() {
   const navLabel=NAV_ALL.find(n=>n.id===tab);
   const total=allData.agregados.length+allData.referidos.length+allData.prospectos.length+allData.distribucion.length;
   // Badge llamadas: solo clientes SIN ESTADO (pendientes reales por llamar)
-  const pendientes=[...allData.prospectos,...allData.agregados,...allData.distribucion].filter(c=>c.estado==="sin_estado").length;
+  const pendientes=useMemo(()=>["prospectos","agregados","distribucion"].reduce((n,sec)=>n+allData[sec].reduce((m,c)=>m+(c.estado==="sin_estado"?1:0),0),0),[allData]);
   // Badge agenda: citas agendadas HOY (tipo "cita" en appts con fecha de hoy)
   const hoyNavStr=hoyLocal();
   const citas=(state.appts||[]).filter(a=>a.tipo==="cita" && (a.fecha||"").slice(0,10)===hoyNavStr).length;
