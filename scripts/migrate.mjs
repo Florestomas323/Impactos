@@ -21,7 +21,7 @@ import { ejecutarMigracion, revisarPlan, planEquipo, crearInvitaciones } from ".
 const arg = (n, d = null) => { const i = process.argv.indexOf("--" + n); return i > -1 ? (process.argv[i + 1]?.startsWith("--") ? true : process.argv[i + 1]) : d; };
 const APP = arg("app", "impactos");
 const SUPER_EMAIL = (arg("super", "") || process.env.SUPER_EMAIL || "").toLowerCase();
-const DRY = !arg("run", false);
+const DRY = !process.argv.includes("--run");      // antes, "--run" al final del comando se leía como simulación
 const LEGACY_COL = "crm_telemarketing";
 
 if (!admin.apps.length) admin.initializeApp();
