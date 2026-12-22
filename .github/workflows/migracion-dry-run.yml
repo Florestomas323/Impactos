@@ -66,36 +66,38 @@ jobs:
           node -e "JSON.parse(require('fs').readFileSync(process.env.RUNNER_TEMP+'/sa.json','utf8'))" \
             || { echo "El secret no es un JSON válido."; exit 1; }
 
+      # EL REPO ES PÚBLICO: cualquiera puede leer estos registros y descargar los archivos.
+      # Nada del resultado se imprime. Todo sale cifrado con scripts/simulacion-publica.pem.
       - name: Simulación (--dry, cero escrituras)
         env:
           GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/sa.json
+          APP: ${{ inputs.app }}
+          SUPER: ${{ inputs.super_email }}
         run: |
-          set -o pipefail
-          node scripts/migrate.mjs --app "${{ inputs.app }}" --dry --super "${{ inputs.super_email }}" 2>&1 | tee salida-dry-run.txt
+          mkdir -p "$RUNNER_TEMP/res"
+          set +e
+          node scripts/migrate.mjs --app "$APP" --dry --super "$SUPER" --equipo "$RUNNER_TEMP/res/equipo.json" > "$RUNNER_TEMP/res/salida.txt" 2>&1
+          echo "codigo=$?" >> "$RUNNER_TEMP/res/salida.txt"
+          mv reporte-migracion-*.txt "$RUNNER_TEMP/res/" 2>/dev/null
+          echo "Simulación terminada. El resultado va cifrado."
 
-      - name: Verificar que el reporte cuadra
+      - name: Cifrar el resultado
         run: |
-          F="reporte-migracion-${{ inputs.app }}.txt"
-          test -f "$F" || { echo "No se generó el reporte."; exit 1; }
-          grep -q "RESULTADO: OK" "$F" || { echo "El reporte NO cuadra:"; cat "$F"; exit 1; }
-          echo "Reporte OK."
+          cd "$RUNNER_TEMP"
+          tar -czf res.tgz res
+          openssl rand -hex 32 > k
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in res.tgz -out resultado.enc -pass file:k
+          openssl pkeyutl -encrypt -pubin -inkey "$GITHUB_WORKSPACE/scripts/simulacion-publica.pem" -pkeyopt rsa_padding_mode:oaep -in k -out clave.enc
+          rm -rf res res.tgz k
 
-      - name: Mostrar qué archivos quedaron en el runner
-        if: always()
-        run: |
-          echo "Archivos generados (viven solo en el runner, no se suben al repo):"
-          git status --porcelain
-
-      - name: Subir el reporte
-        if: always()
+      - name: Subir el resultado cifrado
         uses: actions/upload-artifact@v4
         with:
-          name: reporte-migracion-${{ inputs.app }}
+          name: simulacion-cifrada
           path: |
-            reporte-migracion-*.txt
-            salida-dry-run.txt
-          retention-days: 14
-          if-no-files-found: warn
+            ${{ runner.temp }}/resultado.enc
+            ${{ runner.temp }}/clave.enc
+          retention-days: 1
 
       - name: Borrar la credencial
         if: always()

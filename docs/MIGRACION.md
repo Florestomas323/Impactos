@@ -26,7 +26,7 @@ npx esbuild src/services/migration.ts --bundle --platform=node --format=esm --ou
 node scripts/migrate.mjs --app impactos --dry --super <correo>                              # solo lee
 node scripts/migrate.mjs --app impactos --run --super <correo> --confirmo <id-del-proyecto>  # solo en la ventana
 ```
-La simulación con datos reales corre desde GitHub (**Migración — simulación**) y agrega el equipo actual con los correos ocultos.
+**El repo es público.** La simulación con datos reales (**Migración — simulación**) no imprime nada: sube el reporte y la lista del equipo cifrados con `scripts/simulacion-publica.pem`. Para leerlos hace falta la clave privada, que no está en el repo; si se pierde, se genera otro par y se cambia ese archivo.
 
 ## Falta antes de la ventana
 - Simulación con los datos reales, lista del equipo y facturación de Firebase.

@@ -81,6 +81,9 @@ async function main() {
   log(textoEquipo);
 
   if (DRY) {
+    // Lista con correos completos: solo a un archivo que el workflow cifra (el repo es público).
+    const destino = arg("equipo", "");
+    if (typeof destino === "string" && destino) fs.writeFileSync(destino, JSON.stringify({ equipo, cupos, excede, documentos: snap.size }, null, 2));
     // Único efecto de la simulación: un archivo de texto LOCAL. Cero escrituras en Firestore.
     fs.writeFileSync(`reporte-migracion-${APP}.txt`, formatReport(reporte) + "\n" + textoEquipo);
     log(`\nSimulación lista — CERO escrituras en Firestore. Reporte: reporte-migracion-${APP}.txt`);
