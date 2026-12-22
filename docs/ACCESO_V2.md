@@ -32,6 +32,8 @@ Invitación pendiente ocupa cupo; `suspended` lo conserva; `inactive` lo libera.
 | TM Cobranza | **solo** cuentas de cobranza asignadas | Cobranza, Llamadas, Agenda |
 | TM Reclutamiento | solo prospectos de reclutamiento asignados | Reclutamiento, Llamadas, Agenda |
 
+**Paneles retirados (dic 2026):** las pestañas Cobranza y Cumpleaños ya no se muestran a ningún rol, en ninguno de los dos modos (`PESTANAS_RETIRADAS` en `src/auth/access.ts`); vivirán en el panel de Hy-Cite. Los datos, los permisos de datos y lo compartido (saldo en Distribución, Llamadas de cobranza, incentivos, "Cumpleaños de hoy" del Inicio) no cambian.
+
 ## Modelo de datos
 ```
 users/{uid}                        email, emailNormalized, nombre, role, appId, status, lastActiveAt

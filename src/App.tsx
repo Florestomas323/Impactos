@@ -44,7 +44,6 @@ import { crearCacheLocal } from "./services/cacheLocal";
 import { ListaPorPartes, MasFilas, usePorPartes } from "./components/ListaPorPartes";
 import { LimpiezaDuplicados } from "./components/database/LimpiezaDuplicados";
 import { genId } from "./utils/ids";
-import { CobranzaSection } from "./modules/collections/CobranzaSection";
 import { HyciteSection } from "./modules/hycite/HyciteSection";
 import { BuscadorCodigos, SimuladorCompra } from "./modules/catalog/CatalogModule";
 
@@ -6428,7 +6427,8 @@ function ControlActividad({ allData, appts, reclutamiento, cierres, onGuardarCie
 // ══════════════════════════════════���════════════════════════════
 // ── MÓDULO COBRANZA (encapsulado — sin dependencias externas) ──
 // ═══════════════════════════════════════════════════════════════
-// Cobranza modularizada en src/modules/collections/CobranzaSection.tsx
+// Panel RETIRADO de la interfaz (ver PESTANAS_RETIRADAS en src/auth/access.ts): vivirá en Hy-Cite.
+// El módulo se conserva sin montar en src/modules/collections/CobranzaSection.tsx. Los datos no se tocan.
 
 
 
@@ -6440,7 +6440,7 @@ function ControlActividad({ allData, appts, reclutamiento, cierres, onGuardarCie
 // Catálogo modularizado en src/modules/catalog/CatalogModule.tsx
 
 
-const NAV=[{id:"inicio",icon:"▦",label:"Centro de mando"},{id:"llamadas",icon:"📞",label:"Llamadas"},{id:"agenda",icon:"📅",label:"Agenda"},{id:"servicio",icon:"🔧",label:"Servicios"},{id:"agregados",icon:"📂",label:"Agregados"},{id:"referidos",icon:"🎁",label:"Referidos"},{id:"prospectos",icon:"🔍",label:"Prospección"},{id:"distribucion",icon:"🏠",label:"Distribución"},{id:"reclutamiento",icon:"🧲",label:"Reclutamiento"},{id:"cobranza",icon:"💵",label:"Cobranza"},{id:"catalogo",icon:"🔎",label:"Buscador de Códigos"},{id:"simulador",icon:"🧮",label:"Simulador de Compra"},{id:"hycite",icon:"💧",label:"Hycite"},{id:"rutas",icon:"🗺️",label:"Rutas"},{id:"cumpleanos",icon:"🎂",label:"Cumpleaños"},{id:"incentivo",icon:"🏆",label:"Incentivos"},{id:"control",icon:"📈",label:"Control de actividad"},{id:"stats",icon:"📊",label:"Estadísticas"},{id:"config",icon:"⚙️",label:"Configuración"}];
+const NAV=[{id:"inicio",icon:"▦",label:"Centro de mando"},{id:"llamadas",icon:"📞",label:"Llamadas"},{id:"agenda",icon:"📅",label:"Agenda"},{id:"servicio",icon:"🔧",label:"Servicios"},{id:"agregados",icon:"📂",label:"Agregados"},{id:"referidos",icon:"🎁",label:"Referidos"},{id:"prospectos",icon:"🔍",label:"Prospección"},{id:"distribucion",icon:"🏠",label:"Distribución"},{id:"reclutamiento",icon:"🧲",label:"Reclutamiento"},{id:"catalogo",icon:"🔎",label:"Buscador de Códigos"},{id:"simulador",icon:"🧮",label:"Simulador de Compra"},{id:"hycite",icon:"💧",label:"Hycite"},{id:"rutas",icon:"🗺️",label:"Rutas"},{id:"incentivo",icon:"🏆",label:"Incentivos"},{id:"control",icon:"📈",label:"Control de actividad"},{id:"stats",icon:"📊",label:"Estadísticas"},{id:"config",icon:"⚙️",label:"Configuración"}];
 
 // Pestañas del sistema nuevo (solo con VITE_ACCESS_V2=1).
 const NAV_ALL = ACCESS_V2
@@ -6556,6 +6556,7 @@ const waLinkMsg = (n, nombre) => waLink(n) + "?text=" + cumpleMsg(nombre);
 const smsLinkMsg = (n, nombre) => "sms:" + soloDigitos(n) + "&body=" + cumpleMsg(nombre);
 const MESES = ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
 
+// Panel RETIRADO de la interfaz (vivirá en Hy-Cite): se conserva sin montar. Los datos no se tocan.
 function CumpleSection({ cumpleanos, setCumple, allData, agente, notify, puedeImportar }) {
   const [showForm,setShowForm]=useState(false);
   const [showAI,setShowAI]=useState(false);
@@ -8312,7 +8313,7 @@ function ConfigSection({ agenteActivo, onCerrarSesion, rolActivo, emailActivo, c
   const [tplMsg,setTplMsg]=useState("");
   const guardarTpl=()=>{
     onSaveCumpleMsg((tplDraft||"").trim());
-    setTplMsg("✅ Mensaje guardado. Ya se usa en el panel y en la pestaña Cumpleaños.");
+    setTplMsg("✅ Mensaje guardado. Ya se usa en los avisos de cumpleaños del Inicio.");
     setTimeout(()=>setTplMsg(""),3500);
   };
   const restaurarTpl=()=>{ setTplDraft(CUMPLE_MSG_DEFAULT); onSaveCumpleMsg(""); setTplMsg("✅ Mensaje original restaurado."); setTimeout(()=>setTplMsg(""),3000); };
@@ -8404,7 +8405,7 @@ function ConfigSection({ agenteActivo, onCerrarSesion, rolActivo, emailActivo, c
       {puedePlantillas && (
       <div className="bg-white rounded-2xl p-5 shadow-sm border border-[#e8edf3]">
         <div className="text-base font-bold text-[#1f2d3d] mb-1"><Ico e="🎂" className="mr-1.5" />Mensaje de cumpleaños</div>
-        <div className="text-xs text-slate-400 mb-3">Este texto se envía con los botones 💬 WA y SMS de cumpleaños (panel y pestaña). Escribe <b>{"{nombre}"}</b> donde quieras que aparezca el primer nombre del cumpleañero.</div>
+        <div className="text-xs text-slate-400 mb-3">Este texto se envía con los botones 💬 WA y SMS de "Cumpleaños de hoy" en el Inicio. Escribe <b>{"{nombre}"}</b> donde quieras que aparezca el primer nombre del cumpleañero.</div>
         {tplMsg && <div className="mb-3 text-sm font-bold rounded-xl px-3 py-2 text-emerald-700 bg-emerald-50 border border-emerald-200"><Msg>{tplMsg}</Msg></div>}
         <textarea value={tplDraft} onChange={e=>setTplDraft(e.target.value)} rows={8}
           className="w-full border-2 border-[#e5def4] rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-[#7c3aed] leading-relaxed" />
@@ -8872,7 +8873,7 @@ function AppRoot() {
     else if(sec.includes("distribuci")) destino="distribucion";
     else if(sec.includes("referido")) destino="referidos";
     else if(n.tipo==="obsequio") destino="referidos";             // obsequio → Referidos
-    else if(n.tipo==="cumple") destino="cumpleanos";              // cumpleaños → Cumpleaños
+    else if(n.tipo==="cumple") destino="inicio";                  // cumpleaños → Inicio (tarjeta "Cumpleaños de hoy")
     else if(n.tipo==="incentivo") destino="inicio";              // incentivo → Inicio (ve su progreso)
     setTab(destino);
   };
@@ -9242,7 +9243,6 @@ function AppRoot() {
               ? <DatabaseV2 Base={DBSection} baseProps={propsBaseDatos("distribucion")} v2User={v2User} can={canDo} onVenta={asegurarDistribucionPorVenta} ventaAtomica={ventaAtomicaV2} />
               : <DBSection data={allData.distribucion} setData={fn=>setSection("distribucion",fn)} type="distribucion" title="Bajo Distribución" onCallLog={onCallLog} role={role} allData={allData} agente={agenteActivo} notify={notify} setAppts={setAppts} rolActivo={rolUsuario} cobranzaClientes={(state.cobranza||{}).clientesData||{}} />)}
             {tab==="reclutamiento" && <RecruitmentSection key={ACCESS_V2?(navIntent?.key||"reclutamiento"):undefined} init={ACCESS_V2 && navIntent?.tab==="reclutamiento" ? navIntent : null} reclutamiento={state.reclutamiento||[]} setReclutamiento={(fn)=>setState(s=>({...s,reclutamiento:typeof fn==="function"?fn(s.reclutamiento||[]):fn}))} agente={agenteActivo} notify={notify} rolActivo={rolUsuario} setAppts={setAppts} socios={state.socios||[]} setSocios={fn=>setSection("socios",fn)} docsSocios={state.docsSocios||{}} setDocsSocios={fn=>setSection("docsSocios",fn)} />}
-            {tab==="cobranza" && <CobranzaSection distribucion={(state.distribucion||[]).filter(c=>!c.eliminado)} cobranza={state.cobranza||{}} setCobranza={(fn)=>setSection("cobranza",fn)} />}
             {tab==="catalogo" && <BuscadorCodigos catalogoCustom={state.catalogoCustom||{}} setCatalogoCustom={(fn)=>setState(st=>({...st,catalogoCustom:typeof fn==="function"?fn(st.catalogoCustom||{}):fn}))} puedeEditar={canDo("catalogo.edit")} />}
             {tab==="simulador" && <SimuladorCompra />}
             {tab==="hycite" && <HyciteSection getIdToken={async()=>{ const a=await getAuth(); return a.currentUser ? a.currentUser.getIdToken() : ""; }} />}
@@ -9262,10 +9262,6 @@ function AppRoot() {
               init={ACCESS_V2 && navIntent?.tab==="servicio" ? navIntent : null} />)}
             {tab==="control" && <ControlActividad allData={allData} appts={state.appts||[]} reclutamiento={state.reclutamiento||[]} cierres={state.controlCierres||[]} onGuardarCierre={(c)=>setSection("controlCierres",p=>[c,...(p||[])])} />}
             {tab==="stats" && <Stats data={allData} callLog={state.callLog} appts={state.appts||[]} init={ACCESS_V2 && navIntent?.tab==="stats" ? navIntent : null} />}
-            {tab==="cumpleanos" && (ACCESS_V2 && v2User && especialidadDe(v2User.role)
-              // v2 telemarketing: cumpleaños de SUS registros + los que él mismo agregue (userData); nunca la lista global
-              ? <CumpleSection cumpleanos={state.misCumpleanos||[]} setCumple={(fn)=>setState(s=>({...s,misCumpleanos:typeof fn==="function"?fn(s.misCumpleanos||[]):fn}))} allData={allData} agente={agenteActivo} notify={notify} puedeImportar={false} />
-              : <CumpleSection cumpleanos={state.cumpleanos||[]} setCumple={(fn)=>setState(s=>({...s,cumpleanos:typeof fn==="function"?fn(s.cumpleanos||[]):fn}))} allData={allData} agente={agenteActivo} notify={notify} puedeImportar={true} />)}
             {tab==="incentivo" && (puedeGestionarIncentivos
               ? <IncentivosHub incentivos={state.incentivos||[]} setIncentivos={(fn)=>setState(s=>({...s,incentivos:typeof fn==="function"?fn(s.incentivos||[]):fn}))} allData={allData} agentes={AGENTES} notify={notify} rolActivo={rolUsuario} agenteActivo={agenteActivo} cofreConfig={state.cofreConfig} setCofreConfig={setCofreConfig} incentivosCobranza={state.incentivosCobranza||[]} setIncentivosCobranza={(fn)=>setState(s=>({...s,incentivosCobranza:typeof fn==="function"?fn(s.incentivosCobranza||[]):fn}))} incentivosReclut={state.incentivosReclut||[]} setIncentivosReclut={(fn)=>setState(s=>({...s,incentivosReclut:typeof fn==="function"?fn(s.incentivosReclut||[]):fn}))} cobranza={state.cobranza||{}} socios={state.socios||[]} reclutamiento={state.reclutamiento||[]} />
               : <div className="bg-white rounded-2xl p-8 text-center shadow-sm border border-[#e8edf3]"><div className="mb-2 flex justify-center"><Ico e="🔒" size={36} strokeWidth={1.25} className="opacity-40" /></div><div className="text-sm text-slate-500 font-bold">Solo el administrador o distribuidor encargado puede gestionar incentivos.</div><div className="text-xs text-slate-400 mt-1">Tu progreso aparece en tu pantalla de Inicio.</div></div>

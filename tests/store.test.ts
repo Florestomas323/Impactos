@@ -138,7 +138,7 @@ test("reasignar en transacción escribe solo campos de asignación", async () =>
 
 test("modo actual (producción): canDo/canTab responden IGUAL que el sistema viejo", () => {
   const roles = ["Distribuidor", "Supervisora telemarketing", "Supervisor", "Telemarketing", "Cobranza", "Reclutador", "Administradora", "loquesea", ""];
-  const tabs = ["inicio", "llamadas", "agenda", "servicio", "agregados", "referidos", "prospectos", "distribucion", "reclutamiento", "cobranza", "catalogo", "simulador", "rutas", "cumpleanos", "incentivo", "control", "stats", "config"];
+  const tabs = ["inicio", "llamadas", "agenda", "servicio", "agregados", "referidos", "prospectos", "distribucion", "reclutamiento", "catalogo", "simulador", "rutas", "incentivo", "control", "stats", "config"];
   roles.forEach((rol) => {
     const v = { mode: "legacy" as const, legacyRole: rol };
     tabs.forEach((t) => assert.equal(canTab(t, v), puedeVerTabRol(rol, t), `${rol}/${t}`));
@@ -147,6 +147,8 @@ test("modo actual (producción): canDo/canTab responden IGUAL que el sistema vie
     assert.equal(canDo("usuarios.manage", v), normalizarRol(rol) === "Distribuidor");
     assert.equal(canDo("datos.herramientas", v), ["Distribuidor", "Supervisor"].includes(normalizarRol(rol)));
     assert.equal(canTab("usuarios", v), false); assert.equal(canTab("asignaciones", v), false);
+    // paneles retirados (vivirán en Hy-Cite): cerrados para todos
+    assert.equal(canTab("cobranza", v), false); assert.equal(canTab("cumpleanos", v), false);
   });
 });
 
@@ -154,11 +156,11 @@ test("modo nuevo: pestañas separadas para Ventas, Cobranza y Reclutamiento", ()
   const V = (role: string) => ({ mode: "v2" as const, user: { uid: "u", role, status: "active", appId: "impactos" } });
   const ver = (role: string) => ["agregados", "prospectos", "referidos", "distribucion", "cobranza", "reclutamiento", "usuarios", "asignaciones"].filter((t) => canTab(t, V(role)));
   assert.deepEqual(ver("telemarketing_ventas"), ["agregados", "prospectos", "referidos", "distribucion"]);
-  assert.deepEqual(ver("telemarketing_cobranza"), ["cobranza"]);
+  assert.deepEqual(ver("telemarketing_cobranza"), []);   // panel de Cobranza retirado; conserva Llamadas y Agenda
   assert.deepEqual(ver("telemarketing_reclutamiento"), ["reclutamiento"]);
   assert.deepEqual(ver("supervisor"), ["agregados", "prospectos", "referidos", "distribucion", "asignaciones"]);
-  assert.deepEqual(ver("distribuidor"), ["agregados", "prospectos", "referidos", "distribucion", "cobranza", "reclutamiento", "usuarios", "asignaciones"]);
-  assert.equal(canTab("cobranza", { mode: "v2", user: { role: "distribuidor", status: "inactive" } }), false);
+  assert.deepEqual(ver("distribuidor"), ["agregados", "prospectos", "referidos", "distribucion", "reclutamiento", "usuarios", "asignaciones"]);
+  assert.equal(canTab("agregados", { mode: "v2", user: { role: "distribuidor", status: "inactive" } }), false);
   setViewer({ mode: "v2", user: { role: "telemarketing_ventas", status: "active" } });
   assert.equal(canDo("exportar"), false);
   setViewer({ mode: "legacy", legacyRole: "" });

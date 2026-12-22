@@ -36,7 +36,13 @@ function legacyCan(rol: string, perm: string): boolean {
 export function canDo(perm: string, v: Viewer = current): boolean {
   return v.mode === "v2" ? can(v.user, perm) : legacyCan(v.legacyRole, perm);
 }
+// Paneles retirados de la interfaz (dic 2026): vivirán en el panel de Hy-Cite.
+// Solo se cierra la PANTALLA, para todos los roles y en los dos modos. Los permisos
+// de datos (cobranza.view, etc.) y la información guardada no cambian.
+export const PESTANAS_RETIRADAS: readonly string[] = ["cobranza", "cumpleanos"];
+
 export function canTab(tabId: string, v: Viewer = current): boolean {
+  if (PESTANAS_RETIRADAS.includes(tabId)) return false;
   if (v.mode === "v2") return canViewTab(v.user, tabId);
   // Pestañas nuevas no existen en el sistema viejo.
   if (tabId === "usuarios" || tabId === "asignaciones") return false;
