@@ -3,11 +3,12 @@
  * MIGRADOR ImpactOS — crm_telemarketing → workspaces/{appId}
  *
  *   node scripts/migrate.mjs --app impactos --dry
- *   node scripts/migrate.mjs --app impactos --run
+ *   node scripts/migrate.mjs --app impactos --run --super correo@gmail.com --confirmo <id-del-proyecto>
  *
  * Reglas: SOLO copia. Nunca borra ni modifica crm_telemarketing, y nunca
  * sobrescribe un documento nuevo que ya exista. Correrlo dos veces no duplica.
- * Se puede interrumpir y reanudar (guarda el avance en _migration/v1).
+ * Se puede interrumpir y reanudar: el avance va por lotes en _migration/v1/lotes
+ * (ver scripts/lib/migrador.mjs). Al final relee todo y lo compara con el plan.
  *
  * Requiere: npm i firebase-admin
  *           GOOGLE_APPLICATION_CREDENTIALS=/ruta/serviceAccount.json
@@ -15,13 +16,13 @@
 import fs from "node:fs";
 import admin from "firebase-admin";
 import { joinLegacyDocs, planMigration, verifyMigration, formatReport, mapLegacyRole } from "../dist-migration/migration.js";
+import { ejecutarMigracion, revisarPlan, planEquipo, crearInvitaciones } from "./lib/migrador.mjs";
 
 const arg = (n, d = null) => { const i = process.argv.indexOf("--" + n); return i > -1 ? (process.argv[i + 1]?.startsWith("--") ? true : process.argv[i + 1]) : d; };
 const APP = arg("app", "impactos");
 const SUPER_EMAIL = (arg("super", "") || process.env.SUPER_EMAIL || "").toLowerCase();
 const DRY = !arg("run", false);
 const LEGACY_COL = "crm_telemarketing";
-const LOTE = 400;                               // Firestore admite 500 por lote
 
 if (!admin.apps.length) admin.initializeApp();
 const dbReal = admin.firestore();
@@ -49,7 +50,7 @@ const db = DRY
     })
   : dbReal;
 const log = (...a) => console.log(...a);
-const errores = [];
+const oculto = (e) => e.replace(/^(.{2}).*(@.*)$/, "$1***$2");   // el reporte puede quedar en GitHub
 
 async function main() {
   log(`\n${DRY ? "SIMULACIÓN (no escribe nada)" : "MIGRACIÓN REAL"} — app: ${APP}\n`);
@@ -68,86 +69,51 @@ async function main() {
   log("\n" + formatReport(reporte) + "\n");
   if (!reporte.ok) { log("Los conteos no cuadran. No se escribe nada. Revisa el reporte."); process.exit(1); }
 
+  const problemas = revisarPlan(plan, APP);
+  const { equipo, cupos, excede } = planEquipo(estado, mapLegacyRole, SUPER_EMAIL);
+  const textoEquipo = [
+    "", `EQUIPO ACTUAL: ${equipo.length} cuentas`,
+    ...equipo.map((u) => `  ${u.nombre} | ${oculto(u.email)} | hoy: ${u.rolActual || "sin rol"} | nuevo: ${u.rolNuevo}`),
+    `Cupos: ${cupos.distribuidor} distribuidor · ${cupos.supervisor} supervisor · ${cupos.telemarketing} telemarketing`,
+    ...(excede.length ? [`⚠️ Se pasan de cupo: ${excede.join(", ")}`] : []),
+    "", problemas.length ? `NO CABEN EN FIRESTORE: ${problemas.length}\n  ` + problemas.slice(0, 50).join("\n  ") : "Tamaños y límites de Firestore: OK",
+  ].join("\n");
+  log(textoEquipo);
+
   if (DRY) {
     // Único efecto de la simulación: un archivo de texto LOCAL. Cero escrituras en Firestore.
-    fs.writeFileSync(`reporte-migracion-${APP}.txt`, formatReport(reporte));
-    log(`Simulación lista — CERO escrituras en Firestore. Reporte: reporte-migracion-${APP}.txt`);
-    log(`Para escribir de verdad: node scripts/migrate.mjs --app ${APP} --run`);
+    fs.writeFileSync(`reporte-migracion-${APP}.txt`, formatReport(reporte) + "\n" + textoEquipo);
+    log(`\nSimulación lista — CERO escrituras en Firestore. Reporte: reporte-migracion-${APP}.txt`);
+    if (problemas.length) process.exit(1);
     return;
   }
 
-  // 3) Workspace + cursor de avance (permite reanudar)
-  const wsRef = db.collection("workspaces").doc(APP);
-  await wsRef.set({ nombre: APP, createdAt: new Date().toISOString() }, { merge: true });
-  const curRef = wsRef.collection("_migration").doc("v1");
-  const cursor = (await curRef.get()).data() || { hechos: {}, iniciado: new Date().toISOString() };
-  const hechos = cursor.hechos || {};
+  // 3) Candados de la corrida real
+  const credencial = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  const proyecto = credencial ? JSON.parse(fs.readFileSync(credencial, "utf8")).project_id : (process.env.GCLOUD_PROJECT || "");
+  if (!proyecto || arg("confirmo", "") !== proyecto) { log(`⛔ Falta confirmar el proyecto: --confirmo ${proyecto || "<id>"}`); process.exit(1); }
+  if (!SUPER_EMAIL) { log("⛔ Falta --super: sin él, tu cuenta quedaría como distribuidor."); process.exit(1); }
+  if (excede.length) { log("⛔ El equipo no cabe en los cupos. Ajusta la lista antes de migrar."); process.exit(1); }
 
-  // 4) Escribir por lotes con CREATE: si el documento ya existe, se salta (idempotencia)
-  const escribir = async (subcol, items, keyFn) => {
-    let creados = 0, saltados = 0;
-    for (let i = 0; i < items.length; i += LOTE) {
-      const tramo = items.slice(i, i + LOTE);
-      const batch = db.batch();
-      const enLote = [];
-      for (const it of tramo) {
-        const key = `${subcol}/${keyFn(it)}`;
-        if (hechos[key]) { saltados++; continue; }
-        const ref = wsRef.collection(subcol).doc(String(keyFn(it)));
-        if ((await ref.get()).exists) { hechos[key] = true; saltados++; continue; }  // nunca sobrescribe
-        batch.create(ref, it);
-        enLote.push(key);
-      }
-      if (enLote.length) {
-        try {
-          await batch.commit();
-          enLote.forEach((k) => { hechos[k] = true; });
-          creados += enLote.length;
-        } catch (e) {
-          errores.push({ subcol, desde: i, error: String(e?.message || e) });
-          log(`  ⚠️ Falló un lote en ${subcol} (registros ${i}-${i + tramo.length}): ${e?.message}`);
-        }
-        await curRef.set({ ...cursor, hechos, actualizado: new Date().toISOString() });
-      }
-      log(`  ${subcol}: ${Math.min(i + LOTE, items.length)}/${items.length}`);
-    }
-    return { creados, saltados };
-  };
-
-  const r1 = await escribir("records", plan.records, (r) => r.id);
-  const r2 = await escribir("appts", plan.appts, (a) => a.id || a.legacyId);
-  let r3 = 0;
-  for (const [k, v] of Object.entries(plan.shared)) {
-    const ref = wsRef.collection("shared").doc(k);
-    if (!(await ref.get()).exists) { await ref.create({ payload: v }); r3++; }
+  // 4) Escribir por lotes y comprobar
+  const r = await ejecutarMigracion({ db, app: APP, plan, log });
+  let inv = 0, sup = "pendiente";
+  if (r.ok) {
+    inv = await crearInvitaciones({ db, app: APP, equipo });
+    // Súper Admin: su perfil se crea aquí, una vez, si ya entró antes con Google.
+    try {
+      const u = await admin.auth().getUserByEmail(SUPER_EMAIL);
+      const ref = db.collection("users").doc(u.uid);
+      if (!(await ref.get()).exists) await ref.create({ email: SUPER_EMAIL, emailNormalized: SUPER_EMAIL, nombre: u.displayName || SUPER_EMAIL, role: "super_admin", appId: APP, status: "active", createdAt: new Date().toISOString() });
+      sup = (await ref.get()).data().role === "super_admin" ? "listo" : "REVISAR: ya tenía otro rol";
+    } catch (e) { sup = `pendiente (${e?.code || e?.message})`; }
   }
-
-  // 5) Cuentas actuales → invitaciones (nadie pierde acceso; entran con su Google de siempre)
-  let inv = 0;
-  const cuentas = Array.isArray(estado.cuentasCustom) ? estado.cuentasCustom
-    : (estado.cuentasCustom && typeof estado.cuentasCustom === "object" ? Object.values(estado.cuentasCustom) : []);
-  for (const c of cuentas) {
-    const email = String(c?.email || "").trim().toLowerCase();
-    if (!email) continue;
-    const role = mapLegacyRole(c?.rol, email, SUPER_EMAIL);
-    if (role === "super_admin") continue;                 // el Súper Admin se crea a mano, una vez
-    const ref = db.collection("invitations").doc(email);
-    if ((await ref.get()).exists) continue;
-    await ref.create({
-      email, emailNormalized: email, nombre: c?.nombre || email, role, appId: APP,
-      status: "invited", createdBy: "migracion", createdAt: new Date().toISOString(),
-      legacyRole: c?.rol || "",
-    });
-    inv++;
-  }
-
-  await curRef.set({ ...cursor, hechos, terminado: new Date().toISOString(), errores }, { merge: true });
-  const texto = formatReport(reporte) +
-    `\n\nEscritura:\n  records creados: ${r1.creados} (saltados por existir: ${r1.saltados})` +
-    `\n  appts creados: ${r2.creados} (saltados: ${r2.saltados})\n  shared creados: ${r3}\n  invitaciones creadas: ${inv}` +
-    `\n  errores: ${errores.length}` + (errores.length ? "\n" + JSON.stringify(errores, null, 2) : "");
+  const total = (o) => Object.entries(o).map(([k, v]) => `${k} ${v}`).join(" · ");
+  const texto = formatReport(reporte) + "\n" + textoEquipo + `\n\nESCRITURA\n  creados: ${total(r.creados)}\n  ya estaban: ${total(r.yaEstaban)}\n  errores: ${r.errores.length}` +
+    `\n  comprobados: ${r.comprobados ?? 0} · faltan: ${r.faltan?.length ?? "-"} · distintos: ${r.distintos?.length ?? "-"}\n  invitaciones: ${inv} · Súper Admin: ${sup}` +
+    (r.ok ? "\n\nMIGRACIÓN COMPLETA Y COMPROBADA" : `\n\nMIGRACIÓN INCOMPLETA (${r.etapa}). Vuelve a correrla: continúa donde quedó.\n` + JSON.stringify({ errores: r.errores.slice(0, 20), faltan: r.faltan?.slice(0, 20), distintos: r.distintos?.slice(0, 20), problemas: r.problemas.slice(0, 20) }, null, 2));
   fs.writeFileSync(`reporte-migracion-${APP}.txt`, texto);
-  log("\n" + texto);
-  log(`\nListo. crm_telemarketing NO fue modificado.`);
+  log("\n" + texto + "\n\ncrm_telemarketing NO fue modificado.");
+  if (!r.ok) process.exit(1);
 }
-main().catch((e) => { console.error("ERROR:", e); process.exit(1); });
+main().then(() => process.exit(0)).catch((e) => { console.error("ERROR:", e); process.exit(1); });

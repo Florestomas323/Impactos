@@ -9,3 +9,8 @@ dist-ssr/
 .env
 .env.*
 !.env.example
+
+# Migración: compilado y reportes locales
+dist-migration/
+reporte-migracion-*.txt
+salida-*.txt

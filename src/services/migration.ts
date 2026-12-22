@@ -234,6 +234,9 @@ export function planMigration(estado: any, appId: string, now: Date = new Date()
     warnings.push("appts: cita sin id — se omite (revísala a mano)");
     return false;
   });
+  // Dos citas con el mismo id no pueden ser dos documentos: queda la primera y se avisa.
+  const citas = new Map<string, any>();
+  appts.forEach((a: any) => { if (citas.has(a.id)) warnings.push(`appts: id repetido ${a.id} — se omite la copia`); else citas.set(a.id, a); });
 
   // Todo lo que no es registro va a shared/{clave} con el MISMO nombre que usa
   // la app (así el store nuevo lo lee sin traducir). Cobranza: su config sin clientesData.
@@ -242,7 +245,7 @@ export function planMigration(estado: any, appId: string, now: Date = new Date()
   const cobranzaResto: any = { ...(estado?.cobranza && typeof estado.cobranza === "object" ? estado.cobranza : {}) };
   delete cobranzaResto.clientesData;
   shared[COBRANZA_SHARED_DOC] = cobranzaResto;
-  return { records, appts, shared, warnings, shapeWarnings, sinId, cobranzaCompletadas };
+  return { records, appts: [...citas.values()], shared, warnings, shapeWarnings, sinId, cobranzaCompletadas };
 }
 
 // ── Verificación: origen contra lo planeado ─────────────────────────────────
