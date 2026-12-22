@@ -8,7 +8,9 @@
 //     todas las fronteras y reescribía los cinco documentos; si uno fallaba, la
 //     nube quedaba con el mismo registro en dos fragmentos.
 //  3. Guardar dos veces lo mismo produce exactamente los mismos documentos.
+import { bytesFirestore, bytesTexto, jsonCanonico } from "./huellas";
 import { resolverRepetidos, resolverRepetidosSimples } from "./sincronizacion";
+export { bytesFirestore, jsonCanonico };
 
 export const DOC_MISC = "sec_misc";
 export const SECCIONES_FRAG = ["agregados", "referidos", "prospectos", "distribucion", "cobranza", "docsSocios", "appts"];
@@ -22,54 +24,9 @@ export const TOPE_ENVIO = 1_000_000;          // por encima de esto ni se intent
 export const TOPE_FRAG = 900_000;             // un registro ya ubicado se queda hasta aquí
 export const LLENADO_FRAG = 700_000;          // los nuevos solo entran hasta aquí (deja aire para notas e historial)
 
-// ── Tamaño según la fórmula de Firestore ───────────────────────────────────
-function bytesTexto(s: string): number {
-  let n = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 0x80) n += 1;
-    else if (c < 0x800) n += 2;
-    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) { n += 4; i++; }
-    else n += 3;
-  }
-  return n;
-}
-// Los registros de las bases nunca se modifican en su sitio (cada edición crea un objeto nuevo),
-// así que el cálculo se guarda por objeto: solo se recalcula lo que cambió.
-// El resto del estado (cobranza, configuración) se calcula siempre: `cache` en false.
-const cacheBytes = new WeakMap<object, number>();
-export function bytesFirestore(v: any, cache = true): number {
-  if (v === null || v === undefined || typeof v === "boolean") return 1;
-  if (typeof v === "string") return bytesTexto(v) + 1;
-  if (typeof v !== "object") return 8;
-  const previo = cache ? cacheBytes.get(v) : undefined;
-  if (previo !== undefined) return previo;
-  let n = 0;
-  if (Array.isArray(v)) v.forEach((x) => { n += bytesFirestore(x, cache); });
-  else Object.keys(v).forEach((k) => { if (v[k] !== undefined) n += bytesTexto(k) + 1 + bytesFirestore(v[k], cache); });
-  if (cache) cacheBytes.set(v, n);
-  return n;
-}
 // Documento completo: nombre (colección + id) + campo "payload" + 32 fijos, con holgura.
 const BASE_DOC = 200;
 export const bytesDoc = (payload: any, cache = true) => BASE_DOC + bytesFirestore(payload, cache);
-
-// ── JSON con las claves ordenadas ──────────────────────────────────────────
-// Firestore no conserva el orden de las claves: con JSON.stringify, el mismo dato
-// leído de la nube parecía distinto y se volvía a subir sin necesidad.
-const cacheJson = new WeakMap<object, string>();
-export function jsonCanonico(v: any, cache = true): string {
-  if (v === undefined) return "null";
-  if (v === null || typeof v !== "object") return JSON.stringify(v) ?? "null";
-  if (typeof v.toJSON === "function") return JSON.stringify(v);
-  const previo = cache ? cacheJson.get(v) : undefined;
-  if (previo !== undefined) return previo;
-  const s = Array.isArray(v)
-    ? "[" + v.map((x) => jsonCanonico(x, cache)).join(",") + "]"
-    : "{" + Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => JSON.stringify(k) + ":" + jsonCanonico(v[k], cache)).join(",") + "}";
-  if (cache) cacheJson.set(v, s);
-  return s;
-}
 
 // ── Asignación: en qué fragmento vive cada registro ────────────────────────
 export type AsignacionSeccion = { max: number; de: Map<string, number> };

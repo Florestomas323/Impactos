@@ -4,6 +4,8 @@
 import { ACCESS_V2 } from "../config/flags";
 import { asList } from "./assignments";
 import { unirHistorial } from "../utils/history";
+import { huella, mismoContenido } from "./huellas";
+export { huella };
 
 const lst = ACCESS_V2 ? asList : (v: any) => v || [];
 
@@ -44,14 +46,20 @@ export function mergeClienteBase(loc: any, rem: any): any {
   return m;
 }
 
-export function mergeBase(local: any, remoto: any): any {
+// Si el resultado dice lo mismo que la nube, se devuelve el MISMO objeto de la nube: así el
+// teléfono guarda una sola copia de cada registro. `inmutables` en false: comparar siempre.
+export function mergeBase(local: any, remoto: any, inmutables = true): any {
   if (!Array.isArray(remoto)) return remoto;
   if (!Array.isArray(local) || !local.length) return remoto;
   const locById: Record<string, any> = {}; local.forEach((c) => { if (c && c.id != null) locById[String(c.id)] = c; });
   const vistos = new Set<string>();
   const out = remoto.map((r) => {
     const id = String(r && r.id); vistos.add(id);
-    return mergeClienteBase(locById[id], r);
+    const l = locById[id];
+    if (!inmutables || !l || !r) return mergeClienteBase(l, r);
+    if (mismoContenido(l, r)) return r;
+    const m = mergeClienteBase(l, r);
+    return mismoContenido(m, r) ? r : m;
   });
   // Locales que lo remoto aún no tiene (recién creados, subida pendiente). Los
   // eliminados NO se re-agregan: así se respeta el vaciado de papelera remoto.
@@ -80,13 +88,6 @@ function mismoRegistro(a: any, b: any): boolean {
   if (tA && tA === tB) return true;
   if (nA && nA === nB) return true;
   return !(tA || nA) || !(tB || nB);
-}
-export function huella(s: string): string {   // cyrb53
-  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
-  for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677); }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
 }
 const sinId = (id: any) => id === undefined || id === null || id === "";
 

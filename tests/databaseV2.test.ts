@@ -29,9 +29,9 @@ test("1-2 · Paginación: 30 iniciales; 'Ver más' suma 30; nunca pasa del total
   const p3 = paginar(muchos, PAGINA_DB * 3);
   assert.deepEqual([p3.items.length, p3.visibles, p3.hayMas, p3.restantes], [75, 75, false, 0]);
   assert.equal(paginar([], 30).total, 0);
-  // DBSection (App.tsx): se pagina SOLO en v2, "Ver más" suma la página y los filtros reinician las visibles
+  // DBSection (App.tsx): v2 usa "Ver más" (sin v2: usePorPartes, de 100 en 100); suma la página y los filtros reinician las visibles
   assert.ok(APP.includes("const pagV2 = v2 ? paginarDB(filtered, visiblesV2) : null;"));
-  assert.ok(APP.includes("const listaRender = v2 ? pagV2.items : filtered;"));
+  assert.ok(APP.includes("const listaRender = v2 ? pagV2.items : filtered.slice(0, partes.visibles);"));
   assert.ok(APP.includes("onMas={()=>setVisiblesV2(n=>n+(v2.pagina||30))}"));
   assert.ok(APP.includes("useEffect(()=>{ setVisiblesV2(v2?.pagina||30); },[search, filterStatus, filterCity, filterCP, showPapelera, type, v2?.pagina]);"));
 });
@@ -57,7 +57,7 @@ test("3-4 · Filtros y búsqueda se aplican ANTES de paginar; el contador es el 
   const anf = { anfitrion: "Rita", anfitrion_telefono: "2105550000", referidos: [{ nombre: "Marta López", telefono: "2105550303" }] };
   assert.ok(coincideBusquedaV2(anf, { search: "marta" }));                        // referido anidado
   assert.ok(coincideBusquedaV2(anf, { search: "5550303" }));
-  assert.ok(APP.includes("return v2 ? coincideBusquedaV2(c, {search, filterStatus, filterCity, filterCP}) : coincideBusqueda(c, {search, filterStatus, filterCity, filterCP});"));
+  assert.ok(APP.includes("const filtros={search:qSearch, filterStatus, filterCity:qCity, filterCP:qCP};\n    return v2 ? coincideBusquedaV2(c, filtros) : coincideBusqueda(c, filtros);"));
 });
 
 test("5-9 · Duplicado como AVISO con motivo real: cuenta, teléfono, origen, nombre+dirección (débil)", () => {
