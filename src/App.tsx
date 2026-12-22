@@ -3291,7 +3291,7 @@ function DBSection({ data, setData, type, title, onCallLog, role, allData, agent
   const [search,setSearch]=useState("");const [filterStatus,setFilterStatus]=useState("todos");
   const [filterCity,setFilterCity]=useState("");const [filterCP,setFilterCP]=useState("");
   const [showRoute,setShowRoute]=useState(false);const [routeSel,setRouteSel]=useState([]);
-  const [showPapelera,setShowPapelera]=useState(false);
+  const [showPapelera,setShowPapelera]=useState(false); const [confirmarVaciar,setConfirmarVaciar]=useState(false);
   const [showForm,setShowForm]=useState(false);const [editItem,setEditItem]=useState(null);
   const [scheduleClient,setScheduleClient]=useState(null);const [forceTipo,setForceTipo]=useState(null);
   const [calLoading,setCalLoading]=useState(false);const [calMsg,setCalMsg]=useState("");
@@ -3490,7 +3490,7 @@ function DBSection({ data, setData, type, title, onCallLog, role, allData, agent
           style={showRoute?{background:RP.navy}:{}}><Ico e="🗺" className="mr-1.5" />Ruta</button>}
         <button onClick={()=>{setShowPapelera(p=>!p);setShowRoute(false);}}
           className={`px-3 py-2.5 rounded-lg text-xs font-bold border transition ${showPapelera?"text-white border-transparent":"border-[#e5def4] text-slate-500 bg-[#f4f6f9]"}`}
-          style={showPapelera?{background:"#dc2626"}:{}}><Ico e="🗑" className="mr-1.5" />Papelera{eliminados.length>0?` (${eliminados.length})`:""}</button>
+          style={showPapelera?{background:"#dc2626"}:{}}><Ico e="🗑" className="mr-1.5" />Papelera{eliminados.length>0?` (${eliminados.length})`:""}</button>{showPapelera&&eliminados.length>0&&(<button onClick={()=>{if(!confirmarVaciar){setConfirmarVaciar(true);return;} setData(p=>p.filter(x=>!x.eliminado)); setConfirmarVaciar(false); setShowPapelera(false);}} className="h-9 px-3 rounded-lg text-white text-sm font-bold flex items-center whitespace-nowrap transition" title={confirmarVaciar?`Eliminar permanentemente ${eliminados.length} registro(s) de la papelera`:"Vaciar la papelera"} style={confirmarVaciar?{background:"#991b1b"}:{background:"#dc2626"}}>{confirmarVaciar?`¿Eliminar ${eliminados.length} registro(s) permanentemente? Haz clic de nuevo para confirmar`:`🗑 Vaciar papelera (${eliminados.length})`}</button>)}{showPapelera&&confirmarVaciar&&(<button onClick={()=>setConfirmarVaciar(false)} className="h-9 px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-sm font-medium flex items-center whitespace-nowrap transition">Cancelar</button>)}
         <span className="ml-auto text-xs text-slate-400 self-center font-bold">{filtered.length} registro(s)</span>
       </div>
 
