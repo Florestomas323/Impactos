@@ -17,6 +17,10 @@ on:
         description: "appId / workspace a simular"
         required: true
         default: "impactos"
+      super_email:
+        description: "Correo que quedará como Súper Admin"
+        required: true
+        default: "florestomas323@gmail.com"
 
 permissions:
   contents: read          # solo lectura: el workflow no puede escribir en el repo
@@ -67,7 +71,7 @@ jobs:
           GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/sa.json
         run: |
           set -o pipefail
-          node scripts/migrate.mjs --app "${{ inputs.app }}" --dry 2>&1 | tee salida-dry-run.txt
+          node scripts/migrate.mjs --app "${{ inputs.app }}" --dry --super "${{ inputs.super_email }}" 2>&1 | tee salida-dry-run.txt
 
       - name: Verificar que el reporte cuadra
         run: |
