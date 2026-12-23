@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { crearGuardado } from "../src/services/guardado";
 import { partirEstado, unirDocs } from "../src/services/fragmentos";
-import { crearResumidor, firmaParte, fusionarTres, leerPartes, resumir } from "../src/services/seccionPesada";
+import { crearResumidor, firmaParte, fusionarTres, leerPartes, leerPartesRest, resumir, valorRest } from "../src/services/seccionPesada";
 
 const reg = (i: number, x: any = {}) => ({ id: `mfx${i.toString(36)}-${i}-a`, nombre: "P" + i, telefono: String(2540000000 + i), estado: "sin_estado", notas: [], historial: [], ...x });
 const lote = (n: number, d = 0) => Array.from({ length: n }, (_, i) => reg(d + i));
@@ -82,4 +82,20 @@ test("la lectura por partes trae todos los documentos, sin repetir", async () =>
   const q = (l: string[], n: number): any => ({ startAfter: (u: string) => q(ids.filter((x) => x > u), n), get: async () => { consultas++; const x = l.slice(0, n); return { size: x.length, forEach: (f: any) => x.forEach((id) => f({ id, data: () => ({ payload: [{ id }] }) })) }; } });
   const vistos: string[] = []; await leerPartes(col, "__name__", "prospectos", (d) => { vistos.push(...Object.keys(d)); });
   assert.deepEqual(vistos, ids); assert.equal(consultas, 8);
+});
+test("lectura directa: mismos datos que el método normal, documento por documento", async () => {
+  const aRest = (v: any): any => v === null ? { nullValue: null } : typeof v === "string" ? { stringValue: v } : typeof v === "boolean" ? { booleanValue: v } : typeof v === "number" ? (Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v }) : Array.isArray(v) ? { arrayValue: v.length ? { values: v.map(aRest) } : {} } : { mapValue: Object.keys(v).length ? { fields: Object.fromEntries(Object.entries(v).map(([k, x]) => [k, aRest(x)])) } : {} };
+  const raro = reg(1, { a: null, b: 1.5, c: -3, d: {}, e: [], f: [{ g: [true, "ñ😀"] }], productos: ["x"] });
+  assert.deepEqual(valorRest(aRest(raro)), raro); assert.equal(firmaParte([valorRest(aRest(raro))]), firmaParte([raro])); assert.throws(() => valorRest({ geoPointValue: {} }));
+  const nube: any = { sec_prospectos_1: [raro], sec_prospectos_10: [], sec_prospectos_2: lote(3) }; const pedidos: any[] = [];
+  const traer: any = async (_: string, o: any) => { const q = JSON.parse(o.body).structuredQuery; pedidos.push(o.headers.Authorization); const u = q.startAt?.values[0].referenceValue.split("/").pop() || ""; const id = Object.keys(nube).sort().find((k) => k > u); return { ok: true, json: async () => (id ? [{ document: { name: "p/d/documents/c/" + id, fields: { payload: aRest(nube[id]) } } }] : [{ readTime: "x" }]) }; };
+  const todo: any = {}; await leerPartesRest({ proyecto: "p", coleccion: "c", token: async () => "T", traer }, "prospectos", (d) => { Object.assign(todo, d); });
+  assert.deepEqual(todo, nube); assert.ok(pedidos.every((x) => x === "Bearer T"));
+});
+test("si la nube nunca deja de cambiar, se detiene y avisa en vez de repetir sin fin", async () => {
+  const fallas: any[] = []; let n = 0, est: any;
+  const g = crearGuardado({ diferidas: ["prospectos"], pesadas: ["prospectos"], alFallar: (f) => fallas.push(f), escribir: async () => { n++; throw Object.assign(new Error(), { code: "desfase", nuevos: { sec_prospectos_1: [reg(1), reg(100 + n)] } }); },
+    alDesfase: (x) => { const c = g.actualizar("prospectos", x)!; est = { ...est, prospectos: fusionarTres(c.base, est.prospectos, c.remoto) }; g.guardar(est, true); } });
+  g.recibir({ sec_prospectos_1: [reg(1)] }); est = { prospectos: [{ ...reg(1), estado: "verde" }], _listas: { prospectos: true } }; g.guardar(est, true); for (let i = 0; i < 20; i++) await g.espera();
+  assert.equal(n, 7); assert.equal(fallas[0].tipo, "ciclo"); assert.equal(g.pausado(), true);
 });

@@ -47,6 +47,7 @@ export function crearGuardado(op: {
   const nube: Record<string, Copia> = {};           // último contenido CONFIRMADO en la nube
   const diferidas = op.diferidas || [], pesadas = op.pesadas || [];
   const esPesada = (id: string) => { const p = parseIdDoc(id); return !!p && pesadas.includes(p.sec); };
+  let desfases = 0;                                 // seguidos, sin un guardado bueno en medio
   let vuelta = 0;                                   // cambia cuando un desfase anula lo que estaba en cola
   const rechazado: Record<string, string> = {};     // firma de lo que ya falló: no se repite
   let asignacion: Asignacion = {};
@@ -67,6 +68,7 @@ export function crearGuardado(op: {
         const esperadas: Record<string, string> = {};
         lotes[i].forEach((p) => { if (esPesada(p.id)) esperadas[p.id] = nube[p.id]?.firma || ""; });
         await op.escribir(lotes[i].map((p) => [p.id, paraEnviar(p.copia)] as [string, any]), esperadas);
+        desfases = 0;
         lotes[i].forEach((p) => { nube[p.id] = p.copia; });
       }
       catch (error: any) {
@@ -74,6 +76,7 @@ export function crearGuardado(op: {
           // Nada de este lote se escribió. Se olvida lo que estaba en cola y se compara de nuevo.
           vuelta++;
           Object.keys(visto).forEach((id) => { if (visto[id] !== nube[id]) { if (nube[id]) visto[id] = nube[id]; else delete visto[id]; } });
+          if (++desfases > 6) { pausado = true; op.alFallar({ tipo: "ciclo", ids: lotes[i].map((p) => p.id) }); return; }
           op.alDesfase(error.nuevos || {});
           return;
         }
@@ -182,7 +185,7 @@ export function crearGuardado(op: {
       return pend.length;
     },
 
-    reintentar() { pausado = false; autos = []; Object.keys(rechazado).forEach((k) => delete rechazado[k]); },
+    reintentar() { pausado = false; desfases = 0; autos = []; Object.keys(rechazado).forEach((k) => delete rechazado[k]); },
     pausado: () => pausado,
     espera: () => cola,
   };

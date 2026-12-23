@@ -5,6 +5,7 @@ export const P = process.env.GCLOUD_PROJECT;
 if (!process.env.FIRESTORE_EMULATOR_HOST || !P?.startsWith("demo-")) { console.error("⛔ Solo con emulador."); process.exit(1); }
 admin.initializeApp({ projectId: P }); export const db = admin.firestore(); export const col = db.collection("crm_telemarketing");
 export const CORREO = "florestomas323@gmail.com", CLAVE = "solo-emulador-1";
+export const directas = { n: 0 };
 export async function sembrar(docs) { for (const [id, payload] of Object.entries(docs)) await col.doc(id).set({ payload }); try { await admin.auth().createUser({ email: CORREO, password: CLAVE, emailVerified: true }); } catch {} }
 export function servir(dir, puerto) {
   const tipos = { ".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".png": "image/png" };
@@ -20,6 +21,8 @@ export async function abrir(puerto, opciones = {}) {
   const ctx = await webkit.launchPersistentContext(opciones.perfil, { ...perfil, serviceWorkers: "block" });
   const page = ctx.pages()[0] || await ctx.newPage(); const errores = []; page.on("pageerror", (e) => errores.push(String(e))); page.on("crash", () => errores.push("CRASH"));
   await page.route((u) => u.hostname.endsWith("googleapis.com"), (r) => r.abort());
+  // La lectura directa va al emulador, con las mismas reglas.
+  await page.route((u) => u.hostname === "firestore.googleapis.com" && u.pathname.includes(":runQuery"), async (r) => { const x = await fetch(r.request().url().replace("https://firestore.googleapis.com", "http://127.0.0.1:8080"), { method: "POST", headers: { authorization: r.request().headers().authorization, "content-type": "application/json" }, body: r.request().postData() }); directas.n++; await r.fulfill({ status: x.status, headers: { "access-control-allow-origin": "*", "content-type": "application/json" }, body: Buffer.from(await x.arrayBuffer()) }); });
   await page.route(`http://127.0.0.1:${puerto}/`, async (r) => { const x = await r.fetch(); const h = (await x.text()).replace(/(firebase-firestore-compat\.js"><\/script>)/, `$1<script>${EMU}</script>`); await r.fulfill({ response: x, body: h }); });
   const t = Date.now(); await page.goto(`http://127.0.0.1:${puerto}/`);
   return { ctx, page, errores, t };

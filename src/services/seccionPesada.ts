@@ -79,3 +79,36 @@ export async function leerPartes(col: any, idDoc: any, sec: string, alLlegar: (d
     if (pausa) await new Promise((r) => setTimeout(r, pausa));   // deja que el teléfono libere la parte anterior
   }
 }
+
+// ── Lectura directa (API REST de Firestore) ────────────────────────────────
+// El canal del SDK acumula en la memoria de Safari todo lo que baja. Con peticiones sueltas
+// cada parte se libera al terminar. Mismas reglas de acceso: usa la sesión de la persona.
+export function valorRest(v: any): any {
+  if (!v || "nullValue" in v) return null;
+  if ("stringValue" in v) return v.stringValue;
+  if ("booleanValue" in v) return v.booleanValue;
+  if ("integerValue" in v) return Number(v.integerValue);
+  if ("doubleValue" in v) return Number(v.doubleValue);
+  if ("arrayValue" in v) return (v.arrayValue.values || []).map(valorRest);
+  if ("mapValue" in v) { const o: any = {}, f = v.mapValue.fields || {}; Object.keys(f).forEach((k) => { o[k] = valorRest(f[k]); }); return o; }
+  throw new Error("tipo no previsto: " + Object.keys(v)[0]);     // se usa el método normal
+}
+export async function leerPartesRest(op: { proyecto: string; coleccion: string; token: () => Promise<string>; traer?: typeof fetch }, sec: string, alLlegar: (docs: Record<string, any>) => void | boolean, pausa = 0) {
+  const raiz = `projects/${op.proyecto}/databases/(default)/documents`, ref = (id: string) => ({ referenceValue: `${raiz}/${op.coleccion}/${id}` });
+  const campo = { fieldPath: "__name__" }, filtro = (o: string, id: string) => ({ fieldFilter: { field: campo, op: o, value: ref(id) } });
+  let ultimo = "";
+  for (;;) {
+    const structuredQuery: any = {
+      from: [{ collectionId: op.coleccion }], orderBy: [{ field: campo, direction: "ASCENDING" }], limit: 1,
+      where: { compositeFilter: { op: "AND", filters: [filtro("GREATER_THAN_OR_EQUAL", `sec_${sec}_`), filtro("LESS_THAN", `sec_${sec}_~`)] } },
+      ...(ultimo ? { startAt: { values: [ref(ultimo)], before: false } } : {}),
+    };
+    const r = await (op.traer || fetch)(`https://firestore.googleapis.com/v1/${raiz}:runQuery`, { method: "POST", headers: { Authorization: "Bearer " + (await op.token()), "Content-Type": "application/json" }, body: JSON.stringify({ structuredQuery }) });
+    if (!r.ok) throw new Error("lectura directa: " + r.status);
+    const doc = ((await r.json()) as any[]).find((x) => x.document)?.document;
+    if (!doc) return;
+    ultimo = doc.name.split("/").pop();
+    if (doc.fields?.payload && alLlegar({ [ultimo]: valorRest(doc.fields.payload) }) === false) return;
+    if (pausa) await new Promise((s) => setTimeout(s, pausa));
+  }
+}

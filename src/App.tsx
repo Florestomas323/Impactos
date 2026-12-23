@@ -41,7 +41,7 @@ import { DOC_MISC, partirEstado, parseIdDoc, unirDocs } from "./services/fragmen
 import { mergeBase, repararIdsEstado, resolverRepetidos } from "./services/sincronizacion";
 import { crearGuardado } from "./services/guardado";
 import { crearCacheLocal } from "./services/cacheLocal";
-import { DOC_RESUMEN, crearResumidor, firmaParte, firmaResumen, fusionarTres, leerPartes, resumir } from "./services/seccionPesada";
+import { DOC_RESUMEN, crearResumidor, firmaParte, firmaResumen, fusionarTres, leerPartes, leerPartesRest, resumir } from "./services/seccionPesada";
 import { ListaPorPartes, MasFilas, usePorPartes } from "./components/ListaPorPartes";
 import { LimpiezaDuplicados } from "./components/database/LimpiezaDuplicados";
 import { genId } from "./utils/ids";
@@ -636,8 +636,8 @@ function useSharedState(authReady) {
         await db.runTransaction(async t=>{
           const nuevos = {};
           for(const id of pesados){
-            const d = await t.get(col.doc(id)); const p = d.exists ? d.data()?.payload : undefined;
-            if((p===undefined ? "" : firmaParte(p)) !== esperadas[id]) nuevos[id] = p===undefined ? [] : JSON.parse(JSON.stringify(p));
+            const d = await t.get(col.doc(id)); const p = d.exists && d.data()?.payload!==undefined ? JSON.parse(JSON.stringify(d.data().payload)) : undefined;
+            if((p===undefined ? "" : firmaParte(p)) !== esperadas[id]) nuevos[id] = p===undefined ? [] : p;
           }
           if(Object.keys(nuevos).length) throw Object.assign(new Error("la nube cambió"), { code:"desfase", nuevos });
           docs.forEach(([id, payload]) => t.set(col.doc(id), { payload }));
@@ -842,6 +842,16 @@ function useSharedState(authReady) {
   },[authReady, connTick]);
 
   // ── Prospección: bajar, fusionar y mantener al día ──
+  // Lectura directa; si falla antes de terminar, se empieza de nuevo con el método normal.
+  const recorrer = async (col, FP, sec, reiniciar, alLlegar, pausa)=>{
+    try{
+      const usuario = (await getAuth()).currentUser;
+      await leerPartesRest({ proyecto: window.firebase.app().options.projectId, coleccion: FIRESTORE_COL, token: ()=>usuario.getIdToken() }, sec, alLlegar, pausa);
+    }catch(e){
+      console.warn("Lectura directa no disponible, se usa la normal:", e?.message||e);
+      reiniciar(); await leerPartes(col, FP, sec, alLlegar, 1, pausa);
+    }
+  };
   const aplicarPesada = (docs)=>{
     const c = guardadoRef.current.actualizar("prospectos", docs); if(!c) return;
     setStateRaw(s=> s._listas?.prospectos ? { ...s, prospectos: resolverRepetidos(fusionarTres(c.base, s.prospectos||[], c.remoto)) } : s);
@@ -873,8 +883,8 @@ function useSharedState(authReady) {
     if(resumiendo.current || pedidas.current.prospectos) return;
     resumiendo.current = true;
     try{
-      const z = crearResumidor(), frags = {}; let cortado = false;
-      await leerPartes(col, FP, "prospectos", docs=>{ if(pedidas.current.prospectos){ cortado = true; return false; } Object.keys(docs).forEach(id=>{ z.sumar(docs[id]); frags[id] = firmaParte(docs[id]); }); }, 1, 500);
+      let z = crearResumidor(), frags = {}, cortado = false;
+      await recorrer(col, FP, "prospectos", ()=>{ z = crearResumidor(); frags = {}; }, docs=>{ if(pedidas.current.prospectos){ cortado = true; return false; } Object.keys(docs).forEach(id=>{ z.sumar(docs[id]); frags[id] = firmaParte(docs[id]); }); }, 200);
       if(!cortado) await publicar(z.fin(frags));
     }catch{}
     resumiendo.current = false;
@@ -899,8 +909,8 @@ function useSharedState(authReady) {
       try{
         const db = await getDB(), col = db.collection(FIRESTORE_COL), FP = window.firebase.firestore.FieldPath.documentId();
         if(sec==="docsSocios"){ escucharSocios(col, FP); await enEstado; return; }
-        const todo = {}; let hechos = 0;
-        await leerPartes(col, FP, sec, docs=>{ Object.assign(todo, docs); Object.values(docs).forEach(l=>{ hechos += Array.isArray(l)?l.length:0; }); setCargas(c=>({...c, [sec]:{ hechos }})); }, 1, 60);
+        let todo = {}, hechos = 0;
+        await recorrer(col, FP, sec, ()=>{ todo = {}; hechos = 0; }, docs=>{ Object.assign(todo, docs); Object.values(docs).forEach(l=>{ hechos += Array.isArray(l)?l.length:0; }); setCargas(c=>({...c, [sec]:{ hechos }})); }, 30);
         const pend = (await idbCache.get("pend_prospectos")) || [];
         guardadoRef.current.recibir(todo, true);
         const remoto = guardadoRef.current.lista(sec);
