@@ -30,3 +30,5 @@ jobs:
           echo '{"firestore":{"rules":"tests/iphone/abiertas.rules"},"emulators":{"auth":{"port":9099},"firestore":{"port":8080},"ui":{"enabled":false}}}' > firebase.iphone.json
       - name: Medir versión anterior
         run: npx firebase emulators:exec -c firebase.iphone.json --project demo-impactos "node tests/iphone/medir.mjs /tmp/vieja"
+      - name: Versión nueva
+        run: npx firebase emulators:exec -c firebase.iphone.json --project demo-impactos "node tests/iphone/nueva.mjs /tmp/nueva"

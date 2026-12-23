@@ -38,9 +38,10 @@ import { asList } from "./services/assignments";
 
 import { CUENTA_ROOT, CUENTA_ROOT_DATOS, SEMILLA_CUENTAS, CUENTAS_DINAMICAS, setCuentasDinamicas, todasLasCuentas, cuentaAutorizada, cuentaDeEmail } from "./auth/accounts";
 import { DOC_MISC, partirEstado, parseIdDoc, unirDocs } from "./services/fragmentos";
-import { mergeBase, repararIdsEstado } from "./services/sincronizacion";
+import { mergeBase, repararIdsEstado, resolverRepetidos } from "./services/sincronizacion";
 import { crearGuardado } from "./services/guardado";
 import { crearCacheLocal } from "./services/cacheLocal";
+import { DOC_RESUMEN, crearResumidor, firmaParte, firmaResumen, fusionarTres, leerPartes, resumir } from "./services/seccionPesada";
 import { ListaPorPartes, MasFilas, usePorPartes } from "./components/ListaPorPartes";
 import { LimpiezaDuplicados } from "./components/database/LimpiezaDuplicados";
 import { genId } from "./utils/ids";
@@ -598,7 +599,7 @@ function useSharedState(authReady) {
     usuariosCustom:[], preguntasSeguridad:{}, reclutamiento:[], controlCierres:[], cuentasCustom:[], cumpleMsgTpl:""
   };
   const [state, setStateRaw] = useState(()=>{
-    try { const s=localStorage.getItem("crm_fb_v1"); if(s) return JSON.parse(s); } catch {}
+    try { const s=localStorage.getItem("crm_fb_v1"); if(s){ const { prospectos, docsSocios, ...v } = JSON.parse(s); return {...initial, ...v}; } } catch {}
     return initial;
   });
   const [synced,  setSynced]  = useState(false);
@@ -609,11 +610,40 @@ function useSharedState(authReady) {
   });
   const [fbError, setFbError] = useState("");
   // Cola de guardado (src/services/guardado.ts): corta ecos, nunca reintenta en bucle.
+  // ── CARGA POR SECCIONES ──
+  // Al abrir se escuchan solo las secciones livianas. DIFERIDAS se piden al entrar a su
+  // pantalla; state._listas marca las que ya están completas (se pone en el MISMO cambio de
+  // estado que trae los datos, así nunca se guarda una sección a medias).
+  const [resumen, setResumen] = useState(null);          // resumen de Prospección para el Inicio
+  const resumenRef = useRef(null); resumenRef.current = resumen;
+  const [cargas, setCargas] = useState({});              // sección → { hechos } | { error }
+  const pedidas = useRef({});                            // sección → promesa en curso o terminada
+  const esperan = useRef([]);
+  const stateRef = useRef(state); stateRef.current = state;
+  const alDesfaseRef = useRef(()=>{});
+  const publicarRef = useRef(()=>{});
   const guardadoRef = useRef(null);
   if(!guardadoRef.current) guardadoRef.current = crearGuardado({
-    escribir: async (docs)=>{
+    diferidas: ["prospectos","docsSocios"], pesadas: ["prospectos"],
+    alDesfase: (nuevos)=> alDesfaseRef.current(nuevos),
+    alPendiente: (regs)=>{ idbCache.set("pend_prospectos", regs); },
+    escribir: async (docs, esperadas)=>{
       const db = await getDB();
       const col = db.collection(FIRESTORE_COL);
+      const pesados = Object.keys(esperadas);
+      if(pesados.length){
+        // Sin escucha permanente: se comprueba que la nube siga igual antes de escribir.
+        await db.runTransaction(async t=>{
+          const nuevos = {};
+          for(const id of pesados){
+            const d = await t.get(col.doc(id)); const p = d.exists ? d.data()?.payload : undefined;
+            if((p===undefined ? "" : firmaParte(p)) !== esperadas[id]) nuevos[id] = p===undefined ? [] : JSON.parse(JSON.stringify(p));
+          }
+          if(Object.keys(nuevos).length) throw Object.assign(new Error("la nube cambió"), { code:"desfase", nuevos });
+          docs.forEach(([id, payload]) => t.set(col.doc(id), { payload }));
+        });
+        return;
+      }
       const batch = db.batch();
       docs.forEach(([id, payload]) => batch.set(col.doc(id), { payload }));
       await batch.commit();
@@ -627,7 +657,7 @@ function useSharedState(authReady) {
         : tipo==="ciclo" ? "⚠️ Se detuvo el guardado automático de \"" + nombre + "\": otro aparato está cambiando lo mismo una y otra vez. Cierra ImpactOS en los demás aparatos, vuelve a abrirlo y toca Reintentar."
         : "⚠️ No se pudo guardar \"" + nombre + "\" en la nube. El cambio quedó en este aparato: toca Reintentar cuando tengas conexión.");
     },
-    alGuardar: ()=> setFbError(f => f && f.startsWith("⚠️") ? "" : f),
+    alGuardar: ()=>{ setFbError(f => f && f.startsWith("⚠️") ? "" : f); if(stateRef.current?._listas?.prospectos){ idbCache.set("pend_prospectos", null); publicarRef.current(); } },
   });
   // Distingue un cambio hecho por la persona de uno que trajo la nube: solo el primero
   // puede volver a intentar un guardado que falló.
@@ -651,7 +681,9 @@ function useSharedState(authReady) {
     setConnTick(t=>t+1);
   },[]);
   const cacheRef = useRef(null);
-  if(!cacheRef.current) cacheRef.current = crearCacheLocal(e=>{ idbCache.set("estado", e); });
+  // Copia del teléfono: SOLO lo liviano. La clave anterior ("estado") guardaba la base entera;
+  // ya no se lee (abrirla costaba tanta memoria como descargarla).
+  if(!cacheRef.current) cacheRef.current = crearCacheLocal(e=>{ const { _listas, prospectos, docsSocios, ...liviano } = e; idbCache.set("estado_liviano", liviano); });
   useEffect(()=>{
     const ya = ()=> cacheRef.current.ya();
     const oculto = ()=>{ if(document.visibilityState==="hidden") ya(); };
@@ -663,9 +695,10 @@ function useSharedState(authReady) {
   // de Firebase, se muestra al instante (elimina el "abre con menos datos").
   useEffect(()=>{
     let vivo = true;
-    idbCache.get("estado").then(v => {
-      if(vivo && v && !primerSnapRef.current){ setStateRaw(s => primerSnapRef.current ? s : v); setHydrated(true); }
+    idbCache.get("estado_liviano").then(v => {
+      if(vivo && v && !primerSnapRef.current){ setStateRaw(s => primerSnapRef.current ? s : {...initial, ...v}); setHydrated(true); }
     });
+    idbCache.get("resumen").then(v => { if(vivo && v) setResumen(r => r || v); });
     return () => { vivo = false; };
   },[]);
   const [primerSnap, setPrimerSnap] = useState(false); // ¿ya llegó el primer snapshot? (estado, para re-disparar el guardado)
@@ -722,16 +755,15 @@ function useSharedState(authReady) {
         }catch(e){ /* si la migración falla (p. ej. reglas), el onSnapshot igual escucha */ }
       })();
 
-      // ── Escucha en tiempo real de TODOS los documentos de sección (INMEDIATA) ──
-      unsub.current = col.onSnapshot(qs=>{
-        const LEGADO_V1 = ["sec_agregados","sec_referidos","sec_prospectos","sec_distribucion","sec_cobranza","sec_appts"];
-        const llegaron = {};
-        // Solo los documentos que cambiaron (el primer aviso los trae todos).
-        qs.docChanges().forEach(({ type, doc })=>{
-          if(type === "removed" || !(doc.id === DOC_MISC || doc.id.startsWith("sec_")) || LEGADO_V1.includes(doc.id)) return; // legados: solo respaldo
-          const payload = doc.data()?.payload;
-          if(payload !== undefined) llegaron[doc.id] = payload;
-        });
+      // ── Escucha en tiempo real de las secciones LIVIANAS (INMEDIATA) ──
+      const FP = window.firebase.firestore.FieldPath.documentId();
+      const rango = sec => col.where(FP,">=","sec_"+sec+"_").where(FP,"<","sec_"+sec+"_~");
+      const fuentes = [ col.where(FP,"in",[DOC_MISC,"sec_reclutamiento"]), ...["agregados","referidos","distribucion","cobranza","appts"].map(rango) ];
+      const bajas = [], llego = fuentes.map(()=>false); let juntos = {}, completo = false;
+      let lento = null;
+      const cerrar = ()=>{ clearTimeout(lento); bajas.forEach(f=>{ try{ f(); }catch{} }); };
+      unsub.current = cerrar;
+      const recibirDocs = (llegaron)=>{
         // Trae completas SOLO las secciones tocadas: un aviso de cobranza jamás toca agregados.
         const mapa = guardadoRef.current.recibir(llegaron);
         primerSnapRef.current = true;
@@ -762,7 +794,8 @@ function useSharedState(authReady) {
         retryDelay.current = 5000;
         setFbError(f => (f && (f.startsWith("📡") || f.startsWith("⛔"))) ? "" : f);
         setSynced(true);
-      }, err=>{
+      };
+      const alMorir = err=>{
         // La escucha MURIÓ (Firestore no la revive sola). Antes esto era permanente
         // y silencioso: la persona quedaba trabajando solo en su teléfono.
         const code = String(err?.code||"");
@@ -774,7 +807,32 @@ function useSharedState(authReady) {
         setSynced(true);
         unsub.current?.(); unsub.current = null;
         programarReintento();
+      };
+      fuentes.forEach((q,i)=>{
+        bajas.push(q.onSnapshot({ includeMetadataChanges:true }, qs=>{
+          const docs = {};
+          qs.docChanges().forEach(({ type, doc })=>{ const p = type==="removed" ? undefined : doc.data()?.payload; if(p!==undefined) docs[doc.id] = p; });
+          if(!completo){
+            // Se esperan TODAS las livianas. Una respuesta sin conexión viene vacía o incompleta: no cuenta.
+            Object.assign(juntos, docs);
+            if(!qs.metadata.fromCache) llego[i] = true;
+            if(!llego.every(Boolean)) return;
+            completo = true; clearTimeout(lento);
+            const todo = juntos; juntos = null;
+            recibirDocs(todo); return;
+          }
+          if(Object.keys(docs).length) recibirDocs(docs);
+        }, alMorir));
       });
+      lento = setTimeout(()=>{ if(alive){ setFbError(f=>f||"📡 Sin conexión a Firebase — trabajando local. Reintentando automáticamente…"); setSynced(true); } }, 15000);
+      // Resumen de Prospección: cifras del Inicio y aviso de que otra persona cambió algo.
+      bajas.push(col.doc(DOC_RESUMEN).onSnapshot(d=>{
+        if(d.metadata.fromCache && !d.exists) return;
+        const r = d.exists ? d.data()?.payload : null;
+        if(r){ setResumen(r); idbCache.set("resumen", r); ponerseAlDia(col, r); }
+        else calcularResumen(col, FP);
+      }, ()=>{ if(!resumenRef.current) calcularResumen(col, FP); }));
+      if(pedidas.current.docsSocios) escucharSocios(col, FP);
     }).catch(()=>{
       setFbError("📡 Error al cargar Firebase — reintentando automáticamente…");
       setSynced(true);
@@ -782,6 +840,90 @@ function useSharedState(authReady) {
     });
     return ()=>{ alive=false; clearTimeout(retryTimer.current); unsub.current?.(); };
   },[authReady, connTick]);
+
+  // ── Prospección: bajar, fusionar y mantener al día ──
+  const aplicarPesada = (docs)=>{
+    const c = guardadoRef.current.actualizar("prospectos", docs); if(!c) return;
+    setStateRaw(s=> s._listas?.prospectos ? { ...s, prospectos: resolverRepetidos(fusionarTres(c.base, s.prospectos||[], c.remoto)) } : s);
+  };
+  // Otra persona guardó primero: se fusiona y el efecto de guardado sube el resultado.
+  alDesfaseRef.current = (nuevos)=>{ revUsuario.current++; aplicarPesada(nuevos); };
+  const ponerseAlDia = async (col, r)=>{
+    if(!stateRef.current?._listas?.prospectos || !r?.frags) return;
+    const mias = guardadoRef.current.firmas("prospectos");
+    const docs = {};
+    try{
+      for(const id of Object.keys(r.frags)) if(r.frags[id]!==mias[id]){ const d = await col.doc(id).get({source:"server"}); const p = d.exists ? d.data()?.payload : undefined; if(p!==undefined) docs[id] = JSON.parse(JSON.stringify(p)); }
+      if(Object.keys(docs).length) aplicarPesada(docs);
+    }catch{}
+  };
+  const publicarTimer = useRef(null);
+  const publicar = async (r)=>{
+    if(firmaResumen(r)===firmaResumen(resumenRef.current)) return;
+    setResumen(r); idbCache.set("resumen", r);
+    try{ const db = await getDB(); await db.collection(FIRESTORE_COL).doc(DOC_RESUMEN).set({ payload:r }); }catch{} // si no se puede, queda la copia de este aparato
+  };
+  publicarRef.current = ()=>{
+    clearTimeout(publicarTimer.current);
+    publicarTimer.current = setTimeout(()=>{ const s = stateRef.current; if(s?._listas?.prospectos && !guardadoRef.current.pausado()) publicar(resumir(s.prospectos, guardadoRef.current.firmas("prospectos"))); }, 1500);
+  };
+  // Primera vez, sin resumen: se recorre por partes SIN quedarse con los registros.
+  const resumiendo = useRef(false);
+  const calcularResumen = async (col, FP)=>{
+    if(resumiendo.current || pedidas.current.prospectos) return;
+    resumiendo.current = true;
+    try{
+      const z = crearResumidor(), frags = {}; let cortado = false;
+      await leerPartes(col, FP, "prospectos", docs=>{ if(pedidas.current.prospectos){ cortado = true; return false; } Object.keys(docs).forEach(id=>{ z.sumar(docs[id]); frags[id] = firmaParte(docs[id]); }); }, 2);
+      if(!cortado) await publicar(z.fin(frags));
+    }catch{}
+    resumiendo.current = false;
+  };
+  const sociosBaja = useRef(null);
+  const escucharSocios = (col, FP)=>{
+    sociosBaja.current?.();
+    sociosBaja.current = col.where(FP,">=","sec_docsSocios_").where(FP,"<","sec_docsSocios_~").onSnapshot(qs=>{
+      if(qs.metadata.fromCache && !stateRef.current?._listas?.docsSocios) return;
+      const docs = {}; qs.docChanges().forEach(({type,doc})=>{ const p = type==="removed"?undefined:doc.data()?.payload; if(p!==undefined) docs[doc.id]=p; });
+      const mapa = guardadoRef.current.recibir(docs);
+      setStateRaw(s=>({ ...s, ...(mapa ? unirDocs(mapa) : {}), _listas:{...(s._listas||{}), docsSocios:true} }));
+    }, e=> setCargas(c=>({...c, docsSocios:{ error:String(e?.code||e) }})));
+  };
+  // Pide una sección diferida. La promesa se cumple cuando ya está en el estado.
+  const pedirSeccion = useCallback((sec)=>{
+    if(stateRef.current?._listas?.[sec]) return Promise.resolve();
+    if(pedidas.current[sec]) return pedidas.current[sec];
+    setCargas(c=>({...c, [sec]:{ hechos:0 }}));
+    const enEstado = new Promise(ok=>{ esperan.current.push({ sec, ok }); });
+    pedidas.current[sec] = (async()=>{
+      try{
+        const db = await getDB(), col = db.collection(FIRESTORE_COL), FP = window.firebase.firestore.FieldPath.documentId();
+        if(sec==="docsSocios"){ escucharSocios(col, FP); await enEstado; return; }
+        const todo = {}; let hechos = 0;
+        await leerPartes(col, FP, sec, docs=>{ Object.assign(todo, docs); Object.values(docs).forEach(l=>{ hechos += Array.isArray(l)?l.length:0; }); setCargas(c=>({...c, [sec]:{ hechos }})); });
+        const pend = (await idbCache.get("pend_prospectos")) || [];
+        guardadoRef.current.recibir(todo);
+        const remoto = guardadoRef.current.lista(sec);
+        if(hechos && !remoto.length) throw new Error("lectura incompleta");
+        setStateRaw(s=>{
+          // Lo creado aquí antes de cargar y lo que quedó sin subir la vez pasada.
+          const mios = [...(s[sec]||[]), ...pend.filter(c=>c && !c.eliminado && !(s[sec]||[]).some(x=>x.id===c.id))];
+          return { ...s, [sec]: resolverRepetidos(mios.length ? fusionarTres([], mios, remoto) : remoto), _listas:{...(s._listas||{}), [sec]:true} };
+        });
+        await enEstado; publicarRef.current();
+      }catch(e){
+        delete pedidas.current[sec]; esperan.current = esperan.current.filter(x=>x.sec!==sec);
+        console.error("No se pudo cargar", sec, e); setCargas(c=>({...c, [sec]:{ error:String(e?.code||e?.message||e) }}));
+        throw e;
+      }
+    })();
+    return pedidas.current[sec];
+  },[]);
+  useEffect(()=>{ esperan.current = esperan.current.filter(x=>{ if(state?._listas?.[x.sec]){ x.ok(); return false; } return true; }); },[state?._listas]);
+  // Algo se agregó a Prospección sin tenerla cargada: se carga ya, para unirlo y guardarlo.
+  useEffect(()=>{ if(authReady && !state?._listas?.prospectos && (state?.prospectos||[]).length) pedirSeccion("prospectos").catch(()=>{}); },[authReady, state?.prospectos, state?._listas]);
+  useEffect(()=>()=>sociosBaja.current?.(),[]);
+  useEffect(()=>{ window.addEventListener("online", reintentarAhora); return ()=>window.removeEventListener("online", reintentarAhora); },[reintentarAhora]);
 
   // Guardar en Firestore cuando el estado cambia localmente.
   // SOLO se escriben los documentos cuya sección realmente cambió:
@@ -796,7 +938,7 @@ function useSharedState(authReady) {
     if(guardadoRef.current.guardar(state, porUsuario)) cacheRef.current.programar(state);
   },[state, synced, primerSnap, connTick]); // connTick: al reconectar se re-empujan los pendientes
 
-  return [state, setStateUsuario, synced, fbError, reintentarAhora, hydrated];
+  return [state, setStateUsuario, synced, fbError, reintentarAhora, hydrated, { resumen, cargas, pedir:pedirSeccion }];
 }
 
 // ─── UI PRIMITIVES ────────────────────────────────────────────
@@ -1396,9 +1538,10 @@ function CofreConfigCard({ cofreConfig, setCofreConfig, rolActivo }){
 }
 
 // Botón / recordatorio de Respaldo mensual (Inicio del distribuidor)
-function RespaldoBox({ allData, appts, callLog, respaldos, registrarRespaldo, rolActivo }){
+function RespaldoBox({ allData, appts, callLog, respaldos, registrarRespaldo, rolActivo, preparar=null }){
   const puede=canDo("exportar"); // Distribuidor y Supervisor
   const [abierto,setAbierto]=useState(false);
+  const [prep,setPrep]=useState("");
   if(!puede) return null;
 
   const hoy=new Date();
@@ -1410,6 +1553,9 @@ function RespaldoBox({ allData, appts, callLog, respaldos, registrarRespaldo, ro
   const destacar=!yaRespaldado;
 
   const generar=(tipo)=>{
+    // El respaldo lleva la base completa: sin Prospección cargada no se genera.
+    if(preparar){ setPrep("cargando"); preparar().then(()=>setPrep("listo")).catch(()=>setPrep("error")); return; }
+    setPrep("");
     exportRespaldo(allData, appts, callLog, { tipo, mesKey: tipo==="mes"?prevKey:null, mesNombre: tipo==="mes"?nombreMes(prev):"" });
     registrarRespaldo(mesActual, tipo);
     setAbierto(false);
@@ -1428,6 +1574,7 @@ function RespaldoBox({ allData, appts, callLog, respaldos, registrarRespaldo, ro
       </div>
       {abierto && (
         <div className="p-4 bg-white border-t border-[#e8edf3] space-y-2">
+          {prep && <div className="text-xs font-bold text-slate-600" role="status">{prep==="cargando"?"Cargando Prospección para incluirla en el respaldo…":prep==="error"?"No se pudo cargar Prospección. Toca otra vez para reintentar.":"Datos completos. Toca otra vez el respaldo que quieres descargar."}</div>}
           <button onClick={()=>generar("completo")} className="w-full text-left px-4 py-3 rounded-xl border border-[#e5def4] bg-[#f4f6f9] active:scale-[0.99] transition">
             <div className="font-black text-sm text-[#1f2d3d]"><Ico e="📋" className="mr-1.5" />Respaldo completo</div>
             <div className="text-[11px] text-slate-500">Todo lo que hay ahora: citas, las 4 bases, historial y servicios.</div>
@@ -3284,7 +3431,7 @@ function ClientRow({ acciones=null, c, onStatusChange, onEdit, onSchedule, onDel
 // ─── DB SECTION ───────────────────────────────────────────────
 // v2 (opcional, solo lo pasa DatabaseV2): { autor, actor, onVenta, pagina } → paginación, duplicados como aviso,
 // acciones por rol, venta desde la tarjeta con trazabilidad. Sin esta prop: igual que siempre (legacy).
-function DBSection({ data, setData, type, title, onCallLog, role, allData, agente, notify, setAppts, rolActivo="", cobranzaClientes=null, v2=null }) {
+function DBSection({ data, setData, type, title, onCallLog, role, allData, agente, notify, setAppts, rolActivo="", cobranzaClientes=null, v2=null, revisarAntes=null }) {
   // Exportar (CSV/PDF) solo para roles de gestión — NUNCA telemarketing/vendedor
   const puedeExportar = canDo("exportar");
   const [search,setSearch]=useState("");const [filterStatus,setFilterStatus]=useState("todos");
@@ -3338,7 +3485,16 @@ function DBSection({ data, setData, type, title, onCallLog, role, allData, agent
   };
   const toggleRoute=id=>setRouteSel(prev=>prev.includes(id)?prev.filter(x=>x!==id):[...prev,id]);
   const routeList=filtered.filter(c=>routeSel.includes(c.id));
+  // Cliente nuevo sin Prospección cargada: primero se carga, para detectar si ya existe allí.
+  const [porGuardar,setPorGuardar]=useState(null);
+  useEffect(()=>{ if(porGuardar && !revisarAntes){ const d=porGuardar; setPorGuardar(null); setDupMsg(""); saveNew(d); } },[porGuardar, revisarAntes]);
   const saveNew=(d, forzar=false)=>{
+    if(revisarAntes && !editItem && type!=="referido"){
+      if(porGuardar) return;
+      setDupMsg("Revisando Prospección para no duplicar…"); setPorGuardar(d);
+      revisarAntes().catch(()=>{ setPorGuardar(null); setDupMsg("⚠️ No se pudo revisar Prospección, así que no se guardó. Revisa tu conexión e inténtalo otra vez."); });
+      return;
+    }
     if(v2 && !forzar && allData){
       const excluirId = editItem ? editItem.id : undefined;
       // al EDITAR también se ignora su propio origen trazado (sourceSection/sourceRecordId/sourceRefIndex); al crear, nada más
@@ -4082,7 +4238,7 @@ function cumpleanosDeHoy(cumpleanos, allData){
     .filter(c=>c.md&&c.md.mes===mesA&&c.md.dia===diaA)
     .filter(c=>{const k=(c.nombre||"")+"|"+((c.telefono||"").replace(/\D/g,"")); if(vistos.has(k))return false; vistos.add(k); return true;});
 }
-function Dashboard({ allData, appts, setAppts, callLog, agente, goTo, incentivos, cofreConfig, cofreAperturas, abrirCofre, rolActivo, respaldos, registrarRespaldo, cumpleanos }) {
+function Dashboard({ allData, appts, setAppts, callLog, agente, goTo, incentivos, cofreConfig, cofreAperturas, abrirCofre, rolActivo, respaldos, registrarRespaldo, cumpleanos, resumenP=null, pedirProspeccion=null }) {
   const todayStr = hoyLocal();
   const flat = [...allData.agregados, ...allData.prospectos, ...allData.distribucion].filter(c=>!c.eliminado);
 
@@ -4096,10 +4252,13 @@ function Dashboard({ allData, appts, setAppts, callLog, agente, goTo, incentivos
   const seguimientos = flat.filter(c=>c.proximo_seguimiento && c.proximo_seguimiento <= todayStr);
 
   // Pendientes de llamar (sin estado o naranja)
-  const pendientes = flat.filter(c=>["sin_estado","naranja"].includes(c.estado));
+  const sinP = !!resumenP?.pendiente;                                   // todavía no hay resumen de Prospección
+  const porLlamarDe=(l)=>l.filter(c=>!c.eliminado && ["sin_estado","naranja"].includes(c.estado)).length;
+  const nPorLlamar = porLlamarDe(allData.agregados)+porLlamarDe(allData.distribucion)+(resumenP?(resumenP.porLlamar||0):porLlamarDe(allData.prospectos));
 
   // Mis clientes (asignados a mí)
-  const misClientes = flat.filter(c=>c.asignado_a===agente);
+  const mios=(l)=>l.filter(c=>!c.eliminado && c.asignado_a===agente).length;
+  const nMisClientes = mios(allData.agregados)+mios(allData.distribucion)+(resumenP?(resumenP.porAgente?.[agente]||0):mios(allData.prospectos));
 
   // Stats de hoy — MISMO conteo que la pestaña Llamadas (historial + callLog)
   const conteoLlam = useMemo(()=>conteoLlamadas(allData, callLog), [allData, callLog]);
@@ -4155,7 +4314,7 @@ function Dashboard({ allData, appts, setAppts, callLog, agente, goTo, incentivos
   const saludo = hora<12 ? "Buenos días" : hora<19 ? "Buenas tardes" : "Buenas noches";
   const noElim=(arr)=>(arr||[]).filter(c=>!c.eliminado);
   const nAgg=noElim(allData.agregados).length;
-  const nPros=noElim(allData.prospectos).length;
+  const nPros=resumenP?(resumenP.vivos||0):noElim(allData.prospectos).length;
   const nDist=noElim(allData.distribucion).length;
   const nRef=noElim(allData.referidos).reduce((a,anf)=>a+lst(anf.referidos).length,0);
   const totalDatos=nAgg+nPros+nDist+nRef;
@@ -4163,12 +4322,12 @@ function Dashboard({ allData, appts, setAppts, callLog, agente, goTo, incentivos
     {label:"Llamadas hoy", value:callsToday, icon:"📞", helper:"Actividad registrada hoy"},
     {label:"Citas hoy", value:citasHoy.length, icon:"📅", helper:"Agenda del día"},
     {label:"Ventas hoy", value:ventasHoy, icon:"💰", helper:"Ventas registradas"},
-    {label:"Por llamar", value:pendientes.length, icon:"☎", helper:"Pendientes de contacto"},
+    {label:"Por llamar", value:sinP?"…":nPorLlamar, icon:"☎", helper:"Pendientes de contacto"},
   ];
   const bases=[
     {label:"Clientes", value:nAgg, icon:"👥", tab:"agregados"},
     {label:"Referidos", value:nRef, icon:"🤝", tab:"referidos"},
-    {label:"Prospección", value:nPros, icon:"◎", tab:"prospectos"},
+    {label:"Prospección", value:sinP?"…":nPros, icon:"◎", tab:"prospectos"},
     {label:"Distribución", value:nDist, icon:"⌂", tab:"distribucion"},
   ];
 
@@ -4210,7 +4369,7 @@ function Dashboard({ allData, appts, setAppts, callLog, agente, goTo, incentivos
         <div className="px-4 sm:px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-4">
           <div>
             <div className="text-sm font-bold text-slate-950">Base de datos</div>
-            <div className="text-xs text-slate-500 mt-0.5">{totalDatos.toLocaleString("en-US")} registros activos</div>
+            <div className="text-xs text-slate-500 mt-0.5">{sinP?"Contando registros…":`${totalDatos.toLocaleString("en-US")} registros activos`}{resumenP && !sinP && !resumenP.activos ? " · abre Prospección para ver toda su actividad" : ""}</div>
           </div>
           <button onClick={()=>goTo&&goTo("agregados")} className="text-xs font-bold text-[#2563EB] hover:text-[#1D4ED8] transition">Ver datos →</button>
         </div>
@@ -4352,7 +4511,7 @@ function Dashboard({ allData, appts, setAppts, callLog, agente, goTo, incentivos
       )}
 
       {/* RESPALDO MENSUAL (solo distribuidor/admin) */}
-      <RespaldoBox allData={allData} appts={appts} callLog={callLog} respaldos={respaldos} registrarRespaldo={registrarRespaldo} rolActivo={rolActivo} />
+      <RespaldoBox allData={allData} appts={appts} callLog={callLog} respaldos={respaldos} registrarRespaldo={registrarRespaldo} rolActivo={rolActivo} preparar={resumenP?pedirProspeccion:null} />
 
       {/* COFRE IMPACT SEMANAL (por agente) */}
       <CofreSemanal cofreConfig={cofreConfig} cofreAperturas={cofreAperturas} agente={agente} allData={allData} onAbrir={abrirCofre} />
@@ -4413,7 +4572,7 @@ function Dashboard({ allData, appts, setAppts, callLog, agente, goTo, incentivos
       <div className="grid grid-cols-2 gap-3">
         <button onClick={()=>goTo("llamadas")} className="rounded-2xl bg-white border border-[#e8edf3] p-4 text-left shadow-sm hover:border-[#7c3aed] transition">
           <div className="text-2xl mb-1"><Ico e="📞" /></div>
-          <div className="text-2xl font-black text-[#5b21b6]" style={{fontFamily:SERIF}}>{pendientes.length}</div>
+          <div className="text-2xl font-black text-[#5b21b6]" style={{fontFamily:SERIF}}>{(sinP?"…":nPorLlamar)}</div>
           <div className="text-xs font-bold text-slate-400">Por llamar</div>
         </button>
         <button onClick={()=>goTo("agenda")} className="rounded-2xl bg-white border border-[#e8edf3] p-4 text-left shadow-sm hover:border-[#7c3aed] transition">
@@ -4424,10 +4583,10 @@ function Dashboard({ allData, appts, setAppts, callLog, agente, goTo, incentivos
       </div>
 
       {/* MIS CLIENTES ASIGNADOS */}
-      {misClientes.length>0 && (
+      {nMisClientes>0 && (
         <div className="rounded-2xl bg-white border border-[#e8edf3] p-4 shadow-sm">
           <div className="text-sm font-black text-[#1f2d3d] mb-1"><Ico e="👤" className="mr-1.5" />Mis clientes asignados</div>
-          <div className="text-3xl font-black text-[#5b21b6]" style={{fontFamily:SERIF}}>{misClientes.length}</div>
+          <div className="text-3xl font-black text-[#5b21b6]" style={{fontFamily:SERIF}}>{nMisClientes}</div>
           <div className="text-xs text-slate-400 mt-1">Asignados a {agente}</div>
         </div>
       )}
@@ -6447,6 +6606,25 @@ const NAV_ALL = ACCESS_V2
   ? [...NAV.filter(n=>n.id!=="config"), {id:"asignaciones",icon:"🔀",label:"Distribución de datos"}, {id:"usuarios",icon:"👥",label:"Usuarios y permisos"}, ...NAV.filter(n=>n.id==="config")]
   : NAV;
 
+// Pantallas que trabajan con una sección COMPLETA que no se descarga al abrir la app.
+const SECCIONES_DE_PANTALLA={ prospectos:["prospectos"], llamadas:["prospectos"], rutas:["prospectos"], control:["prospectos"], stats:["prospectos"], reclutamiento:["docsSocios"] };
+function CargandoSeccion({ nombre, cargas, total, onReintentar }){
+  const error=cargas.some(c=>c?.error), hechos=cargas.reduce((n,c)=>n+(c?.hechos||0),0);
+  return (
+    <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center max-w-md mx-auto mt-6" role="status">
+      {error ? <>
+        <div className="font-bold text-[#111827]">No se pudo cargar {nombre}</div>
+        <div className="text-sm text-slate-500 mt-1">Revisa tu conexión. No se cambió ningún dato.</div>
+        <button onClick={onReintentar} className="mt-4 px-4 py-2.5 rounded-xl text-sm font-bold bg-[#2563EB] text-white">Reintentar</button>
+      </> : <>
+        <div className="mx-auto mb-3 w-6 h-6 border-2 border-[#E5E7EB] border-t-[#2563EB] rounded-full animate-spin" />
+        <div className="font-bold text-[#111827]">Cargando {nombre}…</div>
+        <div className="text-sm text-slate-500 mt-1">{hechos?`${hechos.toLocaleString("en-US")}${total?` de ${total.toLocaleString("en-US")}`:""} registros`:"Conectando"}</div>
+      </>}
+    </div>
+  );
+}
+
 // Las 4 secciones que se agrupan bajo la pestaña desplegable "Base de datos"
 const DB_TABS=["agregados","referidos","prospectos","distribucion"];
 
@@ -8298,7 +8476,7 @@ function ServicioSection({ appts, setAppts, agente, notify, allData, init=null }
 
 
 // ─── CONFIGURACIÓN — cambiar claves de acceso ─────────────────
-function ConfigSection({ agenteActivo, onCerrarSesion, rolActivo, emailActivo, cuentasCustom, onSaveCuentas, allData, onLimpiarSinTelefono, onExtraerCP, cumpleMsgTpl, onSaveCumpleMsg, limpiezaDuplicados=null }) {
+function ConfigSection({ agenteActivo, onCerrarSesion, rolActivo, emailActivo, cuentasCustom, onSaveCuentas, allData, onLimpiarSinTelefono, onExtraerCP, cumpleMsgTpl, onSaveCumpleMsg, limpiezaDuplicados=null, faltaProspeccion=null }) {
   // Panel VIEJO de usuarios: solo en el sistema actual. En v2 se usa "Usuarios y permisos".
   const esDistribuidor = canDo("usuarios.manage") && !ACCESS_V2;
   const puedePlantillas = canDo("plantillas.edit");
@@ -8424,10 +8602,19 @@ function ConfigSection({ agenteActivo, onCerrarSesion, rolActivo, emailActivo, c
           en la pantalla de entrada, y los usuarios se gestionan arriba. */}
 
       {/* Herramienta: duplicados por teléfono, con respaldo obligatorio */}
-      {canDo("datos.herramientas") && limpiezaDuplicados}
+      {canDo("datos.herramientas") && faltaProspeccion && (
+        <div className="bg-white rounded-2xl p-5 shadow-sm border border-[#e8edf3]">
+          <div className="text-base font-bold text-[#1f2d3d] mb-1"><Ico e="🧹" className="mr-1.5" />Herramientas de limpieza</div>
+          <div className="text-sm text-slate-500 mb-3">Duplicados, registros sin teléfono y códigos postales. Revisan toda la base, así que primero hay que cargar Prospección.</div>
+          <button disabled={!!faltaProspeccion.carga && !faltaProspeccion.carga.error} onClick={()=>faltaProspeccion.pedir().catch(()=>{})} className="w-full px-4 py-3 rounded-xl text-sm font-bold border text-[#5b21b6] bg-white border-[#e5def4]">
+            {faltaProspeccion.carga?.error ? "No se pudo cargar. Tocar para reintentar" : faltaProspeccion.carga ? `Cargando… ${(faltaProspeccion.carga.hechos||0).toLocaleString("en-US")} registros` : "Cargar Prospección y revisar"}
+          </button>
+        </div>
+      )}
+      {canDo("datos.herramientas") && !faltaProspeccion && limpiezaDuplicados}
 
       {/* Herramienta: limpiar registros sin teléfono (solo admin/distribuidor) */}
-      {canDo("datos.herramientas") && (()=>{
+      {canDo("datos.herramientas") && !faltaProspeccion && (()=>{
         const sinTel=(arr)=>(allData?.[arr]||[]).filter(c=>!c.eliminado && (c.telefono||"").replace(/[^0-9]/g,"").length<10).length;
         const total=sinTel("agregados")+sinTel("prospectos")+sinTel("distribucion");
         return (
@@ -8447,7 +8634,7 @@ function ConfigSection({ agenteActivo, onCerrarSesion, rolActivo, emailActivo, c
       })()}
 
       {/* Herramienta: extraer código postal de la dirección a su casilla (solo admin/distribuidor) */}
-      {canDo("datos.herramientas") && (()=>{
+      {canDo("datos.herramientas") && !faltaProspeccion && (()=>{
         // Cuenta registros que NO tienen cp en su casilla pero SÍ tienen un CP de 5 dígitos en la dirección
         const sinCP=(arr)=>(allData?.[arr]||[]).filter(c=>{
           if(c.eliminado) return false;
@@ -8588,7 +8775,7 @@ function AppRoot() {
     reclutamiento:[], controlCierres:[], cumpleMsgTpl:""
   }),[]);
   // ACCESS_V2 es constante de compilación: siempre se llama el MISMO hook en cada render.
-  const [state,setStateBase,synced,fbError,reintentarFb,hydrated]= ACCESS_V2
+  const [state,setStateBase,synced,fbError,reintentarFb,hydrated,diferido]= ACCESS_V2
     ? useV2Store(v2User, getDB, v2Defaults)
     : useSharedState(authReady && !!authUser);
   // v2 · Referidos: TODO cambio de estado pasa por (1) el sellado de identidad permanente (refId en
@@ -8740,7 +8927,22 @@ function AppRoot() {
     if(huboNuevo) setState(s=>({...s,cumpleNotifs:nuevos}));
   },[synced,state.cumpleanos,state.distribucion]);
 
-  const setSection=(section,fn)=>setState(s=>({...s,[section]: typeof fn==="function"?fn(s[section]):fn}));
+  const setSection=(section,fn)=>setState(s=>({...s,[section]: typeof fn==="function"?fn(s[section]||(section==="prospectos"?[]:s[section])):fn}));
+  // ── Secciones que se cargan al abrir su pantalla (solo modo clásico) ──
+  const conProspeccion = ACCESS_V2 || !!state?._listas?.prospectos;   // ¿Prospección completa en memoria?
+  const pedirProspeccion=()=> ACCESS_V2 ? Promise.resolve() : diferido.pedir("prospectos");
+  const faltan = ACCESS_V2 ? [] : (SECCIONES_DE_PANTALLA[tab]||[]).filter(x=>!state?._listas?.[x]);
+  const vista = faltan.length ? "cargando-seccion" : tab;             // la pantalla espera sus datos completos
+  useEffect(()=>{ if(authUser && synced) faltan.forEach(x=>diferido.pedir(x).catch(()=>{})); },[tab, synced, !!authUser]);
+  // Importar compara contra toda la base: se va adelantando al abrir la ventana.
+  useEffect(()=>{ if((showAI||showCSV) && authUser) pedirProspeccion().catch(()=>{}); },[showAI, showCSV]);
+  const acciones=useRef({});                                          // siempre la versión con los datos más nuevos
+  const trasProspeccion=(nombre,...args)=>{
+    if(conProspeccion) return acciones.current[nombre](...args);
+    setImportMsg("Revisando Prospección para no duplicar…");
+    pedirProspeccion().then(()=>{ setImportMsg(""); setTimeout(()=>acciones.current[nombre](...args),0); })
+      .catch(()=>{ setImportMsg(""); alert("⚠️ No se pudo revisar Prospección, así que no se completó la acción. Revisa tu conexión e inténtalo otra vez."); });
+  };
   // Todas las citas de la app pasan por aquí. En v2 las nuevas quedan firmadas con
   // createdByUid/createdByName (src/services/apptTrace.ts). Producción: igual que siempre.
   const setAppts=fn=>setState(s=>{
@@ -8783,6 +8985,7 @@ function AppRoot() {
   // `aplicar` (opcional, v2): recibe el MISMO paso de siempre para ejecutarlo dentro de otra transición.
   const sincronizarVentaAgenda=(appt, aplicar=setState)=>{
     if(!appt || appt._sincronizado) return;
+    if(!conProspeccion){ trasProspeccion("venta", appt); return; }   // el cliente puede estar en Prospección
     aplicar(s0=>{ const out=(s=>{
       const tel=soloNum(appt.telefono||"");
       const monto=Number(appt.monto)||0;
@@ -8880,8 +9083,12 @@ function AppRoot() {
 
   // Memoizado: solo se reconstruye cuando cambian los datos, no en cada render.
   // Sin esto, cada toque recreaba el objeto y rompía la memoización aguas abajo.
-  const allData=useMemo(()=>({agregados:state.agregados||[],referidos:state.referidos||[],prospectos:state.prospectos||[],distribucion:state.distribucion||[], appts:state.appts||[]}),
-    [state.agregados, state.referidos, state.prospectos, state.distribucion, state.appts]);
+  // Sin Prospección cargada se usan sus registros CON actividad (resumen): bastan para llamadas,
+  // ventas, seguimientos, incentivos y cartuchos. Los conteos salen de `resumenP`.
+  const resumenP = conProspeccion ? null : (diferido?.resumen || { pendiente:true });
+  const activosP = resumenP?.activos;
+  const allData=useMemo(()=>({agregados:state.agregados||[],referidos:state.referidos||[],prospectos:conProspeccion?(state.prospectos||[]):(activosP||[]),distribucion:state.distribucion||[], appts:state.appts||[]}),
+    [state.agregados, state.referidos, state.prospectos, state.distribucion, state.appts, conProspeccion, activosP]);
   // v2 · Alertas operativas de Cartuchos y filtros: cambios a 15 días o menos (o vencidos) SIN
   // servicio agendado. Derivadas (no se guardan): se mantienen hasta que el cambio se agenda,
   // se reprograma o se registra (lo que reinicia el ciclo). Solo para quien gestiona Servicio.
@@ -9039,10 +9246,11 @@ function AppRoot() {
     setTimeout(()=>setImportMsg(""),5000);
   };
 
+  acciones.current={ ia:handleAIExtracted, csv:guardarImportacionMasiva, venta:(a)=>sincronizarVentaAgenda(a) };
   const navLabel=NAV_ALL.find(n=>n.id===tab);
-  const total=allData.agregados.length+allData.referidos.length+allData.prospectos.length+allData.distribucion.length;
+  const total=allData.agregados.length+allData.referidos.length+(resumenP?(resumenP.total||0):allData.prospectos.length)+allData.distribucion.length;
   // Badge llamadas: solo clientes SIN ESTADO (pendientes reales por llamar)
-  const pendientes=useMemo(()=>["prospectos","agregados","distribucion"].reduce((n,sec)=>n+allData[sec].reduce((m,c)=>m+(c.estado==="sin_estado"?1:0),0),0),[allData]);
+  const pendientes=useMemo(()=>(resumenP?["agregados","distribucion"]:["prospectos","agregados","distribucion"]).reduce((n,sec)=>n+allData[sec].reduce((m,c)=>m+(c.estado==="sin_estado"?1:0),0),resumenP?.sinEstado||0),[allData, resumenP?.sinEstado]);
   // Badge agenda: citas agendadas HOY (tipo "cita" en appts con fecha de hoy)
   const hoyNavStr=hoyLocal();
   const citas=(state.appts||[]).filter(a=>a.tipo==="cita" && (a.fecha||"").slice(0,10)===hoyNavStr).length;
@@ -9220,33 +9428,34 @@ function AppRoot() {
               <span className="flex-1">{sinEmoji(fbError)}</span>
               <button onClick={reintentarFb} className="shrink-0 text-xs px-2 py-1 rounded-lg bg-red-600 text-white">Reintentar ahora</button>
             </div>}
+            {vista==="cargando-seccion" && <CargandoSeccion nombre={navLabel?.label} cargas={faltan.map(x=>diferido.cargas[x])} total={faltan.includes("prospectos")?diferido.resumen?.total:0} onReintentar={()=>faltan.forEach(x=>diferido.pedir(x).catch(()=>{}))} />}
             {tab==="inicio" && ACCESS_V2 && v2User && <CommandCenterV2 user={v2User} state={state} appts={state.appts||[]} callLog={state.callLog||{}} contarVentasDemos={contarVentasDemos} canTab={canTab}
               irA={(t,intent)=>{ setNavIntent(intent?{...intent,tab:t,key:Date.now()}:null); goTo(t); }} />}
-            {tab==="inicio" && !(ACCESS_V2 && v2User) && <Dashboard allData={allData} appts={state.appts||[]} setAppts={setAppts} callLog={state.callLog} agente={agenteActivo} goTo={goTo} incentivos={state.incentivos||[]} cofreConfig={state.cofreConfig} cofreAperturas={state.cofreAperturas||[]} abrirCofre={abrirCofre} rolActivo={rolUsuario} respaldos={state.respaldos||[]} registrarRespaldo={registrarRespaldo} cumpleanos={state.cumpleanos||[]} />}
+            {tab==="inicio" && !(ACCESS_V2 && v2User) && <Dashboard resumenP={resumenP} pedirProspeccion={pedirProspeccion} allData={allData} appts={state.appts||[]} setAppts={setAppts} callLog={state.callLog} agente={agenteActivo} goTo={goTo} incentivos={state.incentivos||[]} cofreConfig={state.cofreConfig} cofreAperturas={state.cofreAperturas||[]} abrirCofre={abrirCofre} rolActivo={rolUsuario} respaldos={state.respaldos||[]} registrarRespaldo={registrarRespaldo} cumpleanos={state.cumpleanos||[]} />}
             {tab==="agenda" && <Agenda key={ACCESS_V2?(navIntent?.key||"agenda"):undefined} appts={state.appts||[]} setAppts={setAppts} agente={agenteActivo} onVentaSync={sincronizarVentaAgenda} {...(ACCESS_V2&&v2User?{v2User, allData:state, onVentaDistribucion:asegurarDistribucionPorVenta, onVentaCorreccion:corregirVentaAgenda}:{})}
               init={ACCESS_V2 && navIntent?.tab==="agenda" ? navIntent : null}
               tiposPermitidos={ACCESS_V2 && v2User ? TIPOS_AGENDA_POR_ROL[v2User.role] : null} />}
-            {tab==="llamadas" && ACCESS_V2 && v2User && especialidadDe(v2User.role) && <CallCenterV2 user={v2User} esp={especialidadDe(v2User.role)} state={state}
+            {vista==="llamadas" && ACCESS_V2 && v2User && especialidadDe(v2User.role) && <CallCenterV2 user={v2User} esp={especialidadDe(v2User.role)} state={state}
               setSection={setSection} setAppts={setAppts} onCallLog={onCallLog} gcalLink={gcalLink} AppointmentForm={AppointmentForm} EntrevistaModal={EntrevistaModal} estadoLabel={STATUS_COLORS} />}
-            {tab==="llamadas" && !(ACCESS_V2 && v2User && especialidadDe(v2User.role)) && <CallControl key={ACCESS_V2?(navIntent?.key||"llamadas"):undefined} data={allData} setData={setSection} onCallLog={onCallLog} role={role} agente={agenteActivo} notify={notify} setAppts={setAppts} rolActivo={rolUsuario}
+            {vista==="llamadas" && !(ACCESS_V2 && v2User && especialidadDe(v2User.role)) && <CallControl key={ACCESS_V2?(navIntent?.key||"llamadas"):undefined} data={allData} setData={setSection} onCallLog={onCallLog} role={role} agente={agenteActivo} notify={notify} setAppts={setAppts} rolActivo={rolUsuario}
               init={ACCESS_V2 && navIntent?.tab==="llamadas" ? navIntent : null} />}
             {tab==="agregados" && (ACCESS_V2 && v2User
               ? <DatabaseV2 Base={DBSection} baseProps={propsBaseDatos("agregados")} v2User={v2User} can={canDo} onVenta={asegurarDistribucionPorVenta} ventaAtomica={ventaAtomicaV2} />
-              : <DBSection data={allData.agregados} setData={fn=>setSection("agregados",fn)} type="agregado" title="Clientes Agregados" onCallLog={onCallLog} role={role} allData={allData} agente={agenteActivo} notify={notify} setAppts={setAppts} rolActivo={rolUsuario} />)}
+              : <DBSection data={allData.agregados} setData={fn=>setSection("agregados",fn)} type="agregado" title="Clientes Agregados" revisarAntes={conProspeccion?null:pedirProspeccion} onCallLog={onCallLog} role={role} allData={allData} agente={agenteActivo} notify={notify} setAppts={setAppts} rolActivo={rolUsuario} />)}
             {tab==="referidos" && (ACCESS_V2 && v2User
               ? <DatabaseV2 Base={DBSection} baseProps={propsBaseDatos("referidos")} v2User={v2User} can={canDo} onVenta={asegurarDistribucionPorVenta} ventaAtomica={ventaAtomicaV2} />
               : <DBSection data={allData.referidos} setData={fn=>setSection("referidos",fn)} type="referido" title="Programa Referidos" onCallLog={onCallLog} role={role} allData={allData} agente={agenteActivo} notify={notify} setAppts={setAppts} rolActivo={rolUsuario} />)}
-            {tab==="prospectos" && (ACCESS_V2 && v2User
+            {vista==="prospectos" && (ACCESS_V2 && v2User
               ? <DatabaseV2 Base={DBSection} baseProps={propsBaseDatos("prospectos")} v2User={v2User} can={canDo} onVenta={asegurarDistribucionPorVenta} ventaAtomica={ventaAtomicaV2} />
               : <DBSection data={allData.prospectos} setData={fn=>setSection("prospectos",fn)} type="prospecto" title="Prospección" onCallLog={onCallLog} role={role} allData={allData} agente={agenteActivo} notify={notify} setAppts={setAppts} rolActivo={rolUsuario} />)}
             {tab==="distribucion" && (ACCESS_V2 && v2User
               ? <DatabaseV2 Base={DBSection} baseProps={propsBaseDatos("distribucion")} v2User={v2User} can={canDo} onVenta={asegurarDistribucionPorVenta} ventaAtomica={ventaAtomicaV2} />
-              : <DBSection data={allData.distribucion} setData={fn=>setSection("distribucion",fn)} type="distribucion" title="Bajo Distribución" onCallLog={onCallLog} role={role} allData={allData} agente={agenteActivo} notify={notify} setAppts={setAppts} rolActivo={rolUsuario} cobranzaClientes={(state.cobranza||{}).clientesData||{}} />)}
-            {tab==="reclutamiento" && <RecruitmentSection key={ACCESS_V2?(navIntent?.key||"reclutamiento"):undefined} init={ACCESS_V2 && navIntent?.tab==="reclutamiento" ? navIntent : null} reclutamiento={state.reclutamiento||[]} setReclutamiento={(fn)=>setState(s=>({...s,reclutamiento:typeof fn==="function"?fn(s.reclutamiento||[]):fn}))} agente={agenteActivo} notify={notify} rolActivo={rolUsuario} setAppts={setAppts} socios={state.socios||[]} setSocios={fn=>setSection("socios",fn)} docsSocios={state.docsSocios||{}} setDocsSocios={fn=>setSection("docsSocios",fn)} />}
+              : <DBSection data={allData.distribucion} setData={fn=>setSection("distribucion",fn)} type="distribucion" title="Bajo Distribución" revisarAntes={conProspeccion?null:pedirProspeccion} onCallLog={onCallLog} role={role} allData={allData} agente={agenteActivo} notify={notify} setAppts={setAppts} rolActivo={rolUsuario} cobranzaClientes={(state.cobranza||{}).clientesData||{}} />)}
+            {vista==="reclutamiento" && <RecruitmentSection key={ACCESS_V2?(navIntent?.key||"reclutamiento"):undefined} init={ACCESS_V2 && navIntent?.tab==="reclutamiento" ? navIntent : null} reclutamiento={state.reclutamiento||[]} setReclutamiento={(fn)=>setState(s=>({...s,reclutamiento:typeof fn==="function"?fn(s.reclutamiento||[]):fn}))} agente={agenteActivo} notify={notify} rolActivo={rolUsuario} setAppts={setAppts} socios={state.socios||[]} setSocios={fn=>setSection("socios",fn)} docsSocios={state.docsSocios||{}} setDocsSocios={fn=>setSection("docsSocios",fn)} />}
             {tab==="catalogo" && <BuscadorCodigos catalogoCustom={state.catalogoCustom||{}} setCatalogoCustom={(fn)=>setState(st=>({...st,catalogoCustom:typeof fn==="function"?fn(st.catalogoCustom||{}):fn}))} puedeEditar={canDo("catalogo.edit")} />}
             {tab==="simulador" && <SimuladorCompra />}
             {tab==="hycite" && <HyciteSection getIdToken={async()=>{ const a=await getAuth(); return a.currentUser ? a.currentUser.getIdToken() : ""; }} />}
-            {tab==="rutas" && (ACCESS_V2 && v2User && especialidadDe(v2User.role)
+            {vista==="rutas" && (ACCESS_V2 && v2User && especialidadDe(v2User.role)
               // v2 telemarketing: SUS rutas (userData) sobre SUS registros asignados (allData ya viene acotado)
               ? <RutasSection rutas={state.misRutas||[]} setRutas={(fn)=>setState(s=>({...s,misRutas:typeof fn==="function"?fn(s.misRutas||[]):fn}))} allData={allData} agentes={AGENTES} agente={agenteActivo} notify={notify} autorV2={{uid:v2User.uid, nombre:v2User.nombre}} />
               : <>
@@ -9260,8 +9469,8 @@ function AppRoot() {
                   renderCartuchos={()=><CartuchosServicioPanel v2 allData={allData||{}} appts={state.appts||[]} setAppts={setAppts} agente={agenteActivo} notify={notify} />} />
               : <ServicioSection key={ACCESS_V2?(navIntent?.key||"servicio"):undefined} appts={state.appts||[]} setAppts={setAppts} agente={agenteActivo} notify={notify} allData={allData}
               init={ACCESS_V2 && navIntent?.tab==="servicio" ? navIntent : null} />)}
-            {tab==="control" && <ControlActividad allData={allData} appts={state.appts||[]} reclutamiento={state.reclutamiento||[]} cierres={state.controlCierres||[]} onGuardarCierre={(c)=>setSection("controlCierres",p=>[c,...(p||[])])} />}
-            {tab==="stats" && <Stats data={allData} callLog={state.callLog} appts={state.appts||[]} init={ACCESS_V2 && navIntent?.tab==="stats" ? navIntent : null} />}
+            {vista==="control" && <ControlActividad allData={allData} appts={state.appts||[]} reclutamiento={state.reclutamiento||[]} cierres={state.controlCierres||[]} onGuardarCierre={(c)=>setSection("controlCierres",p=>[c,...(p||[])])} />}
+            {vista==="stats" && <Stats data={allData} callLog={state.callLog} appts={state.appts||[]} init={ACCESS_V2 && navIntent?.tab==="stats" ? navIntent : null} />}
             {tab==="incentivo" && (puedeGestionarIncentivos
               ? <IncentivosHub incentivos={state.incentivos||[]} setIncentivos={(fn)=>setState(s=>({...s,incentivos:typeof fn==="function"?fn(s.incentivos||[]):fn}))} allData={allData} agentes={AGENTES} notify={notify} rolActivo={rolUsuario} agenteActivo={agenteActivo} cofreConfig={state.cofreConfig} setCofreConfig={setCofreConfig} incentivosCobranza={state.incentivosCobranza||[]} setIncentivosCobranza={(fn)=>setState(s=>({...s,incentivosCobranza:typeof fn==="function"?fn(s.incentivosCobranza||[]):fn}))} incentivosReclut={state.incentivosReclut||[]} setIncentivosReclut={(fn)=>setState(s=>({...s,incentivosReclut:typeof fn==="function"?fn(s.incentivosReclut||[]):fn}))} cobranza={state.cobranza||{}} socios={state.socios||[]} reclutamiento={state.reclutamiento||[]} />
               : <div className="bg-white rounded-2xl p-8 text-center shadow-sm border border-[#e8edf3]"><div className="mb-2 flex justify-center"><Ico e="🔒" size={36} strokeWidth={1.25} className="opacity-40" /></div><div className="text-sm text-slate-500 font-bold">Solo el administrador o distribuidor encargado puede gestionar incentivos.</div><div className="text-xs text-slate-400 mt-1">Tu progreso aparece en tu pantalla de Inicio.</div></div>
@@ -9270,7 +9479,7 @@ function AppRoot() {
               assignedCount={(uid)=>[...["agregados","referidos","prospectos","distribucion","reclutamiento"].flatMap(k=>Array.isArray(state[k])?state[k]:[]), ...Object.values(state?.cobranza?.clientesData||{})].filter(r=>r&&r.assignedTo===uid).length}
               notify={(m)=>notify("datos","👥 Usuarios",m,"Usuarios")} goToAsignaciones={()=>goTo("asignaciones")} />}
             {ACCESS_V2 && v2User && tab==="asignaciones" && canTab("asignaciones") && <AssignmentManager me={v2User} getDB={getDB} state={state} notify={(m)=>notify("datos","🧩 Distribución de datos",m,"Equipo")} />}
-            {tab==="config" && <ConfigSection limpiezaDuplicados={ACCESS_V2 ? null : <LimpiezaDuplicados state={state} setState={setState} listo={synced && !fbError}
+            {tab==="config" && <ConfigSection faltaProspeccion={conProspeccion?null:{ pedir:pedirProspeccion, carga:diferido.cargas.prospectos }} limpiezaDuplicados={ACCESS_V2 ? null : <LimpiezaDuplicados state={state} setState={setState} listo={synced && !fbError}
               leerNube={async()=>{ const db=await getDB(); const qs=await db.collection(FIRESTORE_COL).get({source:"server"}); const docs={}; qs.forEach(d=>{ docs[d.id]=d.data(); }); return docs; }} />} agenteActivo={agenteActivo} onCerrarSesion={cerrarSesion} rolActivo={rolUsuario} emailActivo={email} cumpleMsgTpl={state.cumpleMsgTpl||""} onSaveCumpleMsg={(t)=>setState(s=>({...s,cumpleMsgTpl:t}))} cuentasCustom={state.cuentasCustom||[]} onSaveCuentas={(u)=>setState(s=>({...s,cuentasCustom:typeof u==="function"?u(s.cuentasCustom||[]):u}))} allData={allData} onLimpiarSinTelefono={()=>{
               const sinTel=(arr)=>(arr||[]).filter(c=>!c.eliminado && soloDigitos(c.telefono).length<10).length;
               const totalSinTel=sinTel(state.agregados)+sinTel(state.prospectos)+sinTel(state.distribucion);
@@ -9301,8 +9510,8 @@ function AppRoot() {
           </div>
         </main>
       </div>
-      {showAI && <Modal title="🤖 Importar datos con IA" onClose={()=>setShowAI(false)}><AIExtractor onExtracted={handleAIExtracted} onClose={()=>setShowAI(false)} /></Modal>}
-      {showCSV && <Modal title="📄 Importar CSV o PDF — sin IA" onClose={()=>setShowCSV(false)}><ImportadorMasivo onListo={guardarImportacionMasiva} onClose={()=>setShowCSV(false)} /></Modal>}
+      {showAI && <Modal title="🤖 Importar datos con IA" onClose={()=>setShowAI(false)}><AIExtractor onExtracted={(...a)=>trasProspeccion("ia",...a)} onClose={()=>setShowAI(false)} /></Modal>}
+      {showCSV && <Modal title="📄 Importar CSV o PDF — sin IA" onClose={()=>setShowCSV(false)}><ImportadorMasivo onListo={(...a)=>trasProspeccion("csv",...a)} onClose={()=>setShowCSV(false)} /></Modal>}
       {refReview && <RefReviewModal records={refReview} onSave={guardarReferidos} onClose={()=>setRefReview(null)} />}
       {dupReview && <Modal title="⚠️ Datos duplicados detectados" onClose={()=>setDupReview(null)}>
         <div className="space-y-4">
