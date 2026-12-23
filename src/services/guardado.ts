@@ -97,13 +97,14 @@ export function crearGuardado(op: {
 
   return {
     // Documentos que llegaron de la nube. Devuelve el mapa de las secciones tocadas, o null.
-    recibir(docs: Record<string, any>): Record<string, any> | null {
+    // `simples`: ya vienen como copia simple (leerPartes); no se duplican otra vez.
+    recibir(docs: Record<string, any>, simples = false): Record<string, any> | null {
       const secs = new Set<string>(); const sueltos = new Set<string>();
       Object.keys(docs).forEach((id) => {
         const copia = copiar(id, docs[id]);
         if (copia.firma === visto[id]?.firma) { nube[id] = visto[id]; return; }
         // Los objetos que arma Firestore ocupan varias veces más que los de JSON.parse.
-        if (copia.registros !== undefined) copia.registros = JSON.parse(JSON.stringify(copia.registros));
+        if (!simples && copia.registros !== undefined) copia.registros = JSON.parse(JSON.stringify(copia.registros));
         visto[id] = copia; nube[id] = copia;
         const p = parseIdDoc(id); if (p) secs.add(p.sec); else sueltos.add(id);
       });

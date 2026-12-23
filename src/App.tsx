@@ -874,7 +874,7 @@ function useSharedState(authReady) {
     resumiendo.current = true;
     try{
       const z = crearResumidor(), frags = {}; let cortado = false;
-      await leerPartes(col, FP, "prospectos", docs=>{ if(pedidas.current.prospectos){ cortado = true; return false; } Object.keys(docs).forEach(id=>{ z.sumar(docs[id]); frags[id] = firmaParte(docs[id]); }); }, 1, 250);
+      await leerPartes(col, FP, "prospectos", docs=>{ if(pedidas.current.prospectos){ cortado = true; return false; } Object.keys(docs).forEach(id=>{ z.sumar(docs[id]); frags[id] = firmaParte(docs[id]); }); }, 1, 500);
       if(!cortado) await publicar(z.fin(frags));
     }catch{}
     resumiendo.current = false;
@@ -900,9 +900,9 @@ function useSharedState(authReady) {
         const db = await getDB(), col = db.collection(FIRESTORE_COL), FP = window.firebase.firestore.FieldPath.documentId();
         if(sec==="docsSocios"){ escucharSocios(col, FP); await enEstado; return; }
         const todo = {}; let hechos = 0;
-        await leerPartes(col, FP, sec, docs=>{ Object.assign(todo, docs); Object.values(docs).forEach(l=>{ hechos += Array.isArray(l)?l.length:0; }); setCargas(c=>({...c, [sec]:{ hechos }})); }, 2);
+        await leerPartes(col, FP, sec, docs=>{ Object.assign(todo, docs); Object.values(docs).forEach(l=>{ hechos += Array.isArray(l)?l.length:0; }); setCargas(c=>({...c, [sec]:{ hechos }})); }, 1, 60);
         const pend = (await idbCache.get("pend_prospectos")) || [];
-        guardadoRef.current.recibir(todo);
+        guardadoRef.current.recibir(todo, true);
         const remoto = guardadoRef.current.lista(sec);
         if(hechos && !remoto.length) throw new Error("lectura incompleta");
         setStateRaw(s=>{
