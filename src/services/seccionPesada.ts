@@ -65,7 +65,7 @@ export function fusionarTres(base: any[], local: any[], remoto: any[]): any[] {
 }
 
 // ── Lectura por partes, siempre del servidor ───────────────────────────────
-export async function leerPartes(col: any, idDoc: any, sec: string, alLlegar: (docs: Record<string, any>) => void | boolean, porVez = 3) {
+export async function leerPartes(col: any, idDoc: any, sec: string, alLlegar: (docs: Record<string, any>) => void | boolean, porVez = 3, pausa = 0) {
   let ultimo: any = null;
   for (;;) {
     let q = col.where(idDoc, ">=", `sec_${sec}_`).where(idDoc, "<", `sec_${sec}_~`).orderBy(idDoc).limit(porVez);
@@ -76,5 +76,6 @@ export async function leerPartes(col: any, idDoc: any, sec: string, alLlegar: (d
     qs.forEach((d: any) => { ultimo = d.id; const p = d.data()?.payload; if (p !== undefined) docs[d.id] = JSON.parse(JSON.stringify(p)); });
     if (alLlegar(docs) === false) return;
     if (qs.size < porVez) return;
+    if (pausa) await new Promise((r) => setTimeout(r, pausa));   // deja que el teléfono libere la parte anterior
   }
 }
