@@ -830,7 +830,7 @@ function useSharedState(authReady) {
         if(d.metadata.fromCache && !d.exists) return;
         const r = d.exists ? d.data()?.payload : null;
         if(r){ setResumen(r); idbCache.set("resumen", r); ponerseAlDia(col, r); }
-        else calcularResumen(col, FP);
+        else if(!resumenRef.current) calcularResumen(col, FP);
       }, ()=>{ if(!resumenRef.current) calcularResumen(col, FP); }));
       if(pedidas.current.docsSocios) escucharSocios(col, FP);
     }).catch(()=>{
