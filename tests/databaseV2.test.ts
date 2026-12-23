@@ -220,8 +220,10 @@ test("26 · Clave estable por id en v2; legacy conserva la clave por índice", (
 });
 
 test("Montaje: v2 → DatabaseV2 (envuelve DBSection con la configuración v2); legacy → DBSection con las props de siempre", () => {
+  // Prospección espera sus datos (vista) y las altas revisan duplicados allí (revisarAntes): lo demás, igual.
+  const APP_MONTAJE = APP.replace(`{vista==="prospectos" &&`, `{tab==="prospectos" &&`).replaceAll(" revisarAntes={conProspeccion?null:pedirProspeccion}", "");
   for (const sec of ["agregados", "referidos", "prospectos", "distribucion"]) {
-    assert.ok(APP.includes(`{tab==="${sec}" && (ACCESS_V2 && v2User\n              ? <DatabaseV2 Base={DBSection} baseProps={propsBaseDatos("${sec}")} v2User={v2User} can={canDo} onVenta={asegurarDistribucionPorVenta} ventaAtomica={ventaAtomicaV2} />\n              : <DBSection data={allData.${sec}} setData={fn=>setSection("${sec}",fn)}`), sec);
+    assert.ok(APP_MONTAJE.includes(`{tab==="${sec}" && (ACCESS_V2 && v2User\n              ? <DatabaseV2 Base={DBSection} baseProps={propsBaseDatos("${sec}")} v2User={v2User} can={canDo} onVenta={asegurarDistribucionPorVenta} ventaAtomica={ventaAtomicaV2} />\n              : <DBSection data={allData.${sec}} setData={fn=>setSection("${sec}",fn)}`), sec);
   }
   const ui = fs.readFileSync(new URL("../src/components/database/DatabaseV2.tsx", import.meta.url), "utf8");
   assert.ok(ui.includes("return <Base {...baseProps} v2={v2} />;"));
