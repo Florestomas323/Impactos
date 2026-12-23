@@ -17,7 +17,7 @@ const EMU = `(()=>{const o=firebase.initializeApp.bind(firebase);firebase.initia
 export async function abrir(puerto, opciones = {}) {
   const nav = opciones.nav || await webkit.launch(); const ctx = opciones.ctx || await nav.newContext({ ...devices["iPhone 13"], serviceWorkers: "block" });
   const page = await ctx.newPage(); const errores = []; page.on("pageerror", (e) => errores.push(String(e))); page.on("crash", () => errores.push("CRASH"));
-  await page.route(/googleapis\.com/, (r) => r.abort());
+  await page.route((u) => u.hostname.endsWith("googleapis.com"), (r) => r.abort());
   await page.route(`http://127.0.0.1:${puerto}/`, async (r) => { const x = await r.fetch(); const h = (await x.text()).replace(/(firebase-firestore-compat\.js"><\/script>)/, `$1<script>${EMU}</script>`); await r.fulfill({ response: x, body: h }); });
   const t = Date.now(); await page.goto(`http://127.0.0.1:${puerto}/`);
   return { nav, ctx, page, errores, t };
